@@ -176,6 +176,11 @@ step="missing or modified bundled unit fails before mutation"
 mkdir "$tmp/unit-test" "$tmp/unit-test/systemd"
 cp sb-node.sh "$tmp/unit-test/"
 reject bash "$tmp/unit-test/sb-node.sh" "${args[@]}" >>"$tmp/node-output" 2>&1
+if ! grep -q '配套 systemd 单元' "$tmp/node-output"; then
+  # No credentials have been generated at this checkpoint.
+  cat "$tmp/node-output"
+  exit 1
+fi
 grep -q '配套 systemd 单元' "$tmp/node-output"
 printf 'tampered\n' >"$tmp/unit-test/systemd/$unit"
 reject bash "$tmp/unit-test/sb-node.sh" "${args[@]}" >>"$tmp/node-output" 2>&1
