@@ -28,8 +28,17 @@ step=init
 cleanup() {
   local pid rc=$?
   for pid in "${children[@]}"; do kill "$pid" 2>/dev/null || true; done
+  if (( rc )); then
+    printf 'FAIL %s (exit %s)\n' "$step" "$rc" >&2
+    systemctl show "$unit" -p LoadState -p ActiveState -p FragmentPath -p DropInPaths \
+      -p UnitFileState -p Result -p ExecMainStatus --no-pager || true
+    if [[ -f "$tmp/node-output" ]]; then
+      # Report matching diagnostic labels only, never raw process output.
+      grep -oE '^error: (目录类型或属主不符|目录权限不符|文件权限不符|同名单元不属于当前脚本|已安装单元状态不符合预期|发现其它来源的同名 systemd 单元|发现单元覆盖文件|配套 systemd 单元缺失|发现没有托管标记|发现未由脚本托管的同名用户|节点用户或组属性不符合|节点 UID 或 GID 已由其它账户共用|无法核验节点组锁定状态|节点组密码未锁定|核心版本与发布锁不符|官方发布包大小或 SHA256 不符|生成双协议配置失败|官方核心拒绝预检配置|HY2 证书名称|systemd 无法启用或启动节点|节点未通过进程和端口健康检查|回滚失败)' \
+        "$tmp/node-output" | sort -u || true
+    fi
+  fi
   rm -rf -- "$tmp"
-  if (( rc )); then printf 'FAIL %s (exit %s)\n' "$step" "$rc" >&2; fi
 }
 trap cleanup EXIT
 
