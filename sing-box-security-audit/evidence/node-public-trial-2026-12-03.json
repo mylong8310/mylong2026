@@ -8,8 +8,26 @@
     "instance_name": "mylongai-sg"
   },
   "cloud_firewall": {
-    "before": [{"protocol": "tcp", "port": 22}, {"protocol": "tcp", "port": 80}],
-    "added": [{"protocol": "tcp", "port": 8443}, {"protocol": "udp", "port": 8443}],
+    "before": [
+      {
+        "protocol": "tcp",
+        "port": 22
+      },
+      {
+        "protocol": "tcp",
+        "port": 80
+      }
+    ],
+    "added": [
+      {
+        "protocol": "tcp",
+        "port": 8443
+      },
+      {
+        "protocol": "udp",
+        "port": 8443
+      }
+    ],
     "source_ipv4_cidr_count": 3,
     "source_prefix_length": 32,
     "unrestricted_8443_rule_added": false,
@@ -18,27 +36,88 @@
     "saved_rules_read_back": true
   },
   "external_client_tests": [
-    {"test": "vless_reality_public_https", "status": "passed", "exit_ip_matches_node": true},
-    {"test": "vless_reality_public_udp_dns", "status": "passed", "transport_to_node": "tcp", "dns_transaction_and_answer_validated": true},
-    {"test": "vless_wrong_credential_https", "status": "refused", "response_bytes": 0},
-    {"test": "vless_metadata_destination", "status": "no_application_response", "response_bytes": 0, "rejection_cause_not_inferred_from_this_observation_alone": true},
-    {"test": "vless_loopback_ssh_destination", "status": "no_application_response", "response_bytes": 0},
-    {"test": "vless_node_public_ssh_destination", "status": "no_application_response", "response_bytes": 0},
-    {"test": "direct_node_public_ssh_control", "status": "passed", "ssh_banner_received": true},
-    {"test": "direct_vps_loopback_ssh_control", "status": "passed", "ssh_banner_received": true},
-    {"test": "hy2_public_https", "status": "pending_verification", "observed_result": "connection_timeout"},
-    {"test": "hy2_wrong_credential_external", "status": "not_verified", "reason": "external_positive_hy2_control_has_not_passed"}
+    {
+      "test": "vless_reality_public_https",
+      "status": "passed",
+      "exit_ip_matches_node": true
+    },
+    {
+      "test": "vless_reality_public_udp_dns",
+      "status": "passed",
+      "transport_to_node": "tcp",
+      "dns_transaction_and_answer_validated": true
+    },
+    {
+      "test": "vless_wrong_credential_https",
+      "status": "refused",
+      "response_bytes": 0
+    },
+    {
+      "test": "vless_metadata_destination",
+      "status": "no_application_response",
+      "response_bytes": 0,
+      "rejection_cause_not_inferred_from_this_observation_alone": true
+    },
+    {
+      "test": "vless_loopback_ssh_destination",
+      "status": "no_application_response",
+      "response_bytes": 0
+    },
+    {
+      "test": "vless_node_public_ssh_destination",
+      "status": "no_application_response",
+      "response_bytes": 0
+    },
+    {
+      "test": "direct_node_public_ssh_control",
+      "status": "passed",
+      "ssh_banner_received": true
+    },
+    {
+      "test": "direct_vps_loopback_ssh_control",
+      "status": "passed",
+      "ssh_banner_received": true
+    },
+    {
+      "test": "hy2_public_https",
+      "status": "passed",
+      "exit_ip_matches_node": true
+    },
+    {
+      "test": "hy2_wrong_credential_external",
+      "status": "refused_after_successful_positive_control"
+    },
+    {
+      "test": "hy2_public_udp_dns",
+      "status": "passed",
+      "transport_to_node": "udp",
+      "dns_transaction_and_answer_validated": true
+    },
+    {
+      "test": "hy2_restricted_metadata_loopback_node_public_destinations",
+      "status": "no_application_response",
+      "response_bytes": 0
+    },
+    {
+      "test": "hy2_https_after_saved_hook_idempotence_check",
+      "status": "passed",
+      "exit_ip_matches_node": true
+    }
   ],
   "network_observations": {
     "protocol_trial_capture_seconds": 35,
     "inbound_tcp_8443_packets": 6,
     "inbound_udp_8443_packets": 0,
-    "raw_udp_probe_sources": ["Windows test host", "existing Ubuntu test host"],
+    "raw_udp_probe_sources": [
+      "Windows test host",
+      "existing Ubuntu test host"
+    ],
     "raw_udp_packets_per_source": 3,
     "raw_udp_probe_capture_seconds": 35,
     "raw_udp_packets_captured_on_vps": 0,
     "independent_stun_probe": "timed_out",
-    "specific_udp_blocking_location": "not_determined"
+    "specific_udp_blocking_location": "not_determined",
+    "phase": "before_router_fix"
   },
   "lifecycle": {
     "vps_node_active": true,
@@ -49,10 +128,48 @@
     "hy2_certificate_verification_enabled": true
   },
   "remaining_verification": [
-    "HY2 public end-to-end TCP payload and UDP payload through an independent working UDP path",
-    "External HY2 incorrect-credential refusal after a successful positive control",
     "Actual mobile client and its current source address",
     "Long-term certificate renewal and host firewall persistence before enabling autostart",
-    "Previously documented Go dependency reachability and non-Go attachment vulnerability coverage"
-  ]
+    "Previously documented Go dependency reachability and non-Go attachment vulnerability coverage",
+    "Router hook recovery after actual router or OpenClash restart"
+  ],
+  "updated_at": "2026-12-03T06:09:27+08:00",
+  "router_investigation": {
+    "all_original_test_hosts_used_same_gateway": true,
+    "same_source_and_destination_probe": {
+      "main_gateway_sent": 3,
+      "main_gateway_received_at_vps": 3,
+      "side_gateway_sent": 3,
+      "side_gateway_received_at_vps": 0
+    },
+    "diagnosis": "Existing OpenClash side-router path intercepted the node UDP transport",
+    "fix": {
+      "chain": "inet fw4 openclash_mangle",
+      "destination": "target_node_only",
+      "protocol": "udp",
+      "destination_port": 8443,
+      "action": "counter return before TUN marking",
+      "observed_rule_counter_packets": 38,
+      "rule_fragment": "router-hy2-direct-rule.sh"
+    },
+    "persistence": {
+      "hook": "/etc/openclash/custom/openclash_custom_firewall_rules.sh",
+      "original_backed_up": true,
+      "atomic_replacement": true,
+      "shell_syntax_check": "passed",
+      "idempotence_check": "passed",
+      "router_or_proxy_restart_performed": false,
+      "reboot_restore_test": "not_performed",
+      "shellcheck": {
+        "version": "0.11.0",
+        "shell": "sh",
+        "result": "passed"
+      }
+    },
+    "references": [
+      "https://v2.hysteria.network/docs/advanced/Troubleshooting/",
+      "https://github.com/SagerNet/sing-box/issues/4237",
+      "https://github.com/vernesong/OpenClash/issues/5181"
+    ]
+  }
 }
