@@ -325,4 +325,51 @@ getent passwd sing-box-node >/dev/null
 compgen -G "$backups/revision.*/previous/_root_sing-box-node.txt" >/dev/null
 pass
 
+step="legacy SS2022 node migrates through the same confirmed force operation"
+rm -- "$base/.managed"
+mkdir -p /opt/sing-box-node/bin
+install -m 0755 "$RUNNER_TEMP/verified-sing-box" "$core"
+install -d -m 0750 -o sing-box-node -g sing-box-node /var/lib/sing-box-node
+install -m 0644 "$RUNNER_TEMP/legacy-sing-box-node.service" "$unitfile"
+python3 - "$tmp" <<'PY'
+import base64
+import json
+import pathlib
+import secrets
+import sys
+
+temp = pathlib.Path(sys.argv[1])
+password = base64.b64encode(secrets.token_bytes(16)).decode()
+(temp / "legacy.json").write_text(json.dumps({
+    "log": {"disabled": True},
+    "inbounds": [{"type": "shadowsocks", "tag": "ss-in", "listen": "127.0.0.1",
+                  "listen_port": 18443, "network": "tcp", "method": "2022-blake3-aes-128-gcm",
+                  "password": password, "multiplex": {"enabled": True}}],
+    "outbounds": [{"type": "direct", "tag": "direct"}],
+}))
+(temp / "legacy-note").write_text(password)
+PY
+install -m 0640 -o root -g sing-box-node "$tmp/legacy.json" "$config"
+install -m 0600 "$tmp/legacy-note" "$note"
+original_uid="$(id -u sing-box-node)"
+systemctl daemon-reload
+systemctl enable --now "$unit" >/dev/null 2>&1
+node --status
+reject node "${args[@]}"
+node "${args[@]}" --force
+node --status
+[[ "$(id -u sing-box-node)" == "$original_uid" && -f "$base/.managed" ]]
+python3 - "$config" "$backups" "$tmp/legacy.json" <<'PY'
+import json
+import pathlib
+import sys
+
+config, backups, legacy = map(pathlib.Path, sys.argv[1:])
+assert [item["type"] for item in json.loads(config.read_text())["inbounds"]] == ["vless", "hysteria2"]
+assert any(file.read_bytes() == legacy.read_bytes()
+           for file in backups.glob("revision.*/previous/_etc_sing-box-node_config.json"))
+PY
+node --uninstall --purge --confirm
+pass
+
 printf 'Completed real systemd and loopback protocol tests.\n'

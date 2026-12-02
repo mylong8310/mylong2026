@@ -28,6 +28,10 @@ jobs:
           git fetch --depth 1 https://github.com/mylong8310/mylong2026.git "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          legacy=88dfb56908c7f9da7a9cd5571970313ee46df6ab
+          git fetch --depth 1 https://github.com/mylong8310/mylong2026.git "$legacy"
+          git show "$legacy:sing-box-security-audit/systemd/sing-box-node.service" \
+            >"$RUNNER_TEMP/legacy-sing-box-node.service"
       - name: Verify the shell sources
         working-directory: sing-box-security-audit
         run: |
