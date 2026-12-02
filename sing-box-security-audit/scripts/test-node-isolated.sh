@@ -40,6 +40,10 @@ cleanup() {
       grep -oE '^error: (目录类型或属主不符|目录权限不符|文件权限不符|同名单元不属于当前脚本|已安装单元状态不符合预期|发现其它来源的同名 systemd 单元|发现单元覆盖文件|配套 systemd 单元缺失|发现没有托管标记|发现未由脚本托管的同名用户|节点用户或组属性不符合|节点 UID 或 GID 已由其它账户共用|无法核验节点组锁定状态|节点组密码未锁定|核心版本与发布锁不符|官方发布包大小或 SHA256 不符|生成双协议配置失败|官方核心拒绝预检配置|HY2 证书名称|systemd 无法启用或启动节点|节点未通过进程和端口健康检查|旧节点文件权限异常|没有可读取的节点配置|已有节点配置|回滚失败)' \
         "$tmp/last-node-output" | sort -u || true
     fi
+    if [[ "$step" == legacy* ]]; then
+      stat -c '%n %a %u:%g' /opt /opt/sing-box-node /opt/sing-box-node/bin /etc/sing-box-node \
+        /var/lib/sing-box-node /var/backups/sing-box-node "$config" "$note" "$unitfile" || true
+    fi
   fi
   rm -rf -- "$tmp"
 }
@@ -330,7 +334,7 @@ pass
 
 step="legacy SS2022 node migrates through the same confirmed force operation"
 rm -- "$base/.managed"
-mkdir -p /opt/sing-box-node/bin
+install -d -m 0755 -o root -g root /opt/sing-box-node/bin
 install -m 0755 "$RUNNER_TEMP/verified-sing-box" "$core"
 install -d -m 0750 -o sing-box-node -g sing-box-node /var/lib/sing-box-node
 install -m 0644 "$RUNNER_TEMP/legacy-sing-box-node.service" "$unitfile"
