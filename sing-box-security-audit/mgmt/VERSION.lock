@@ -10,7 +10,7 @@ SING_BOX_PUBLISHED_AT=2026-12-01T11:44:16Z
 SING_BOX_CHANNEL=stable
 SING_BOX_PRERELEASE=false
 
-# Primary artifact for generic Linux (static binary tarball)
+# Primary official Linux artifact; verify glibc runtime compatibility on target.
 ARTIFACT_LINUX_AMD64=sing-box-1.14.7-linux-amd64.tar.gz
 ARTIFACT_LINUX_AMD64_URL=https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-linux-amd64.tar.gz
 ARTIFACT_LINUX_AMD64_SHA256=f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a
