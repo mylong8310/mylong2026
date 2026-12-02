@@ -212,6 +212,7 @@ try:
         if path in paths:
             owner, group, mode = paths[path]
             if (attrs.st_uid, attrs.st_gid, stat.S_IMODE(attrs.st_mode)) != (owner, group, mode):
+                print(f"error: sensitive mode or ownership: {path}", file=sys.stderr)
                 sys.exit(1)
         for attribute in ("system.posix_acl_access", "system.posix_acl_default"):
             try:
@@ -220,6 +221,7 @@ try:
                 if error.errno not in (errno.ENODATA, errno.ENOTSUP):
                     raise
             else:
+                print(f"error: extended ACL: {path}", file=sys.stderr)
                 sys.exit(1)
 except OSError:
     sys.exit(1)
