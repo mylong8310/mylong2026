@@ -1,108 +1,51 @@
-# sb-node.sh 安全审核
+# sing-box 双协议节点复审
 
-审核对象：`sb-node.sh`（配套 `systemd/sing-box-node.service`）  
-审核方式：人工阅读 + ShellCheck（warning 及以上）+ 用官方 v1.14.7 二进制做 `sing-box check`（未启动服务，未改防火墙）
+## 已提交版本的核查结论
 
-## 结论
+原审计分支位于 `cursor/sing-box-security-audit-774b`，两个文件在 `sing-box-security-audit/` 下。引入提交是 [`88dfb56908c7f9da7a9cd5571970313ee46df6ab`](https://github.com/mylong8310/mylong2026/commit/88dfb56908c7f9da7a9cd5571970313ee46df6ab)。
 
-| 问题 | 结论 |
+- 旧脚本的 `install_node` 只调用一次 `write_config`。`write_config` 只生成一个入站，类型 `shadowsocks`、方法 `2022-blake3-aes-128-gcm`、传输 `tcp`，启用 multiplex。没有 VLESS、REALITY 或 HY2 的配置生成和启停路径。[入站生成，第 200–227 行](https://github.com/mylong8310/mylong2026/blob/88dfb56908c7f9da7a9cd5571970313ee46df6ab/sing-box-security-audit/sb-node.sh#L200-L227) · [安装入口，第 382–450 行](https://github.com/mylong8310/mylong2026/blob/88dfb56908c7f9da7a9cd5571970313ee46df6ab/sing-box-security-audit/sb-node.sh#L382-L450)
+- 旧报告记录了范围判断。把原始交付理解为通用 sing-box 节点，选择配置更少的 SS2022，并因 REALITY 握手目标和 HY2 第三方安装流程而排除两种协议。该判断遗漏了原始双协议要求。官方核心支持独立配置这两种入站，可以让 REALITY 使用自有 TLS 目标、让 HY2 使用预先签发的证书。[旧报告，第 69–81 行](https://github.com/mylong8310/mylong2026/blob/88dfb56908c7f9da7a9cd5571970313ee46df6ab/sing-box-security-audit/docs/NODE_SCRIPT_REVIEW.md#L69-L81) · [VLESS](https://sing-box.sagernet.org/configuration/inbound/vless/) · [REALITY](https://sing-box.sagernet.org/configuration/shared/tls/#reality-fields) · [Hysteria2](https://sing-box.sagernet.org/configuration/inbound/hysteria2/)
+- 原先的 dry-run、ShellCheck、用户命名空间和 `sing-box check` 记录仅适用于旧脚本。旧报告说明归档测试在 `tar` 处失败，用户创建未执行，systemd 沙箱未启动。[历史行为测试](../evidence/node-behavior-tests.txt)
+
+## 已实现
+
+| 项目 | 实现 |
 | --- | --- |
-| 有没有后门（隐藏账号、反弹 shell、偷偷外联、写死密钥） | 审核范围内**没有发现** |
-| 有没有静默改 SSH / 防火墙 | **没有**这类命令 |
-| 能不能保证永远无漏洞 | **不能**。锁定版目前没有未修复的官方 CVE；以后有公告要人工重审 |
+| 双协议 | 同一个 `sb-node.sh`、官方核心、配置和 systemd 单元。VLESS 使用 REALITY 与 `xtls-rprx-vision`，HY2 使用 QUIC 和证书校验。默认 TCP 与 UDP 同为 8443，可分别设端口。 |
+| 密钥输出 | 安装仅显示连接文件路径，`--show` 仅显示协议、地址和端口，`--status` 核对 systemd 和端口。客户端凭据只写入 `/root/sing-box-node.txt`（JSON，0600），REALITY 私钥只在服务配置与受保护历史快照中。服务 stdout/stderr 和应用日志关闭，systemd 生命周期事件仍可查。 |
+| 供应链、配套文件 | HTTPS 官方 GitHub Releases，固定 v1.14.7，双架构精确大小和 SHA256 校验。只从校验后的包提取两个精确名称的常规文件 `sing-box`、`libcronet.so`，核对核心版本。配套 unit 必须存在且匹配固定 SHA256，无回退模板。 |
+| 最小权限 | 核验本地专用用户和组、系统 UID/GID、nologin、密码锁定、无额外组或成员。systemd 空 capabilities、NoNewPrivileges、只读程序和配置、限制设备和命名空间。 |
+| 配置和回滚 | 私有暂存，校验 HY2 名称、有效期、用途及私钥匹配，再用官方核心运行 `check`。按目标目录创建临时文件，设置权限后原子重命名。变更持锁。普通错误与可捕获信号触发回滚，恢复原文件和启用状态，原服务此前处于 active 时重新启动并核对进程和端口。 |
+| 卸载边界 | 验证托管标记、路径、unit 来源和覆盖文件，停止服务后只删除已知托管文件。保留目录中的其他内容。普通卸载保留当前配置。加 `--purge` 清除当前配置、TLS 证书及密钥、客户端凭据，保留托管标记、专用账户及历史备份。 |
+| 服务状态 | `Type=exec`，启动前由服务账户再次运行 `check`，脚本核对同一 MainPID 连续处于 active 且持有预期 TCP/UDP 监听。未安装、已停止或监听不符返回非零。 |
+| 旧版迁移 | 以已知旧 unit SHA256 和旧配置特征识别 SS2022。对留有原配置的节点必须用 `--force`，先保存回滚快照。成功后需要更新客户端凭据与协议。 |
 
-## 脚本实际做什么
+## 版本与已知漏洞
 
-1. 从 `https://github.com/SagerNet/sing-box/releases/download/v1.14.7/` 下载对应架构包  
-2. 比对文件大小和可信 SHA256（与 `mgmt/VERSION.lock` 相同）  
-3. 创建不能登录的用户 `sing-box-node`  
-4. 随机生成 Shadowsocks 2022 密钥，写入仅 root 和该用户可读的配置  
-5. 安装 systemd 服务并启动  
-6. 把连接参数写到 `/root/sing-box-node.txt`（权限 600）
+- 2026-12-03（北京时间）复查 SagerNet 发布页和 Release API。v1.14.7 为 stable，官方 amd64、arm64 资产的尺寸与 SHA256 均匹配现有 `mgmt/VERSION.lock`，继续使用原锁。官方通用 Linux 包随附 `libcronet.so`，同目录安装。运行目标是 Linux、systemd、Bash、Python 3、OpenSSL 和 iproute2。 [官方发布](https://github.com/SagerNet/sing-box/releases/tag/v1.14.7) · [发布 API](https://api.github.com/repos/SagerNet/sing-box/releases/tags/v1.14.7) · [构建与配套库](https://sing-box.sagernet.org/installation/build-from-source/)
+- 上游公开公告中的 CVE-2023-43644 / GHSA-r5hm-mp3j-285g 涉及早期 SOCKS 入站，v1.14.7 超出影响范围。脚本的生产配置未启用 SOCKS 或 Clash API external UI。上游 #4117 是 issue，单列为未裁定问题。公告核查限于公开信息和本次功能范围。 [上游公告](https://github.com/SagerNet/sing-box/security/advisories) · [GHSA-r5hm-mp3j-285g](https://github.com/SagerNet/sing-box/security/advisories/GHSA-r5hm-mp3j-285g) · [上游 #4117](https://github.com/SagerNet/sing-box/issues/4117)
 
-节点只监听你指定的端口（默认 `0.0.0.0:8443`），协议是官方 Shadowsocks 2022，仅 TCP。谁拿到密钥，谁就能使用这台 VPS 的出口。密钥不要外传。
+## 已验证与待验证
 
-## 证据
+[双协议验证记录](../evidence/node-dual-protocol-tests.md) 跟踪具体执行结果和提交。GitHub 托管 VM 用 loopback 和一次性凭据，运行配置预检、真实 systemd、两个客户端通路、端口冲突回滚及卸载测试。公网连通性、运营商 UDP、目标机 systemd 与现有服务兼容性须等部署获得确认后验证。
 
-### 已核对、未发现后门
+## 未实现
 
-项目｜sb-node｜版本｜工作区｜文件｜`sb-node.sh`｜行号｜178–190｜证据｜下载 URL 固定为官方 Releases，`curl --proto '=https' --tlsv1.2`，随后 `sha256sum -c`｜风险等级｜无（此项）｜修复建议｜保持钉扎，不要改成 latest｜验证状态｜已核对
+脚本没有自动更新、外部 ACME、证书自动续期或自动修改 SSH、防火墙、云安全组、DNS 的流程。它没有开放旧 SS2022 入站。SIGKILL、断电和磁盘损坏仍可能要求从私有快照人工恢复。历史备份仍可能含旧凭据，由管理员按留存要求单独清理。
 
-项目｜sb-node｜版本｜工作区｜文件｜`sb-node.sh`｜行号｜全文检索 `ufw`/`iptables`/`nft`/`sshd`｜证据｜无防火墙和 SSH 修改命令｜风险等级｜无（此项）｜修复建议｜放行端口由你在云安全组手工做，不要动 22｜验证状态｜已核对
+## 操作参数
 
-项目｜sb-node｜版本｜工作区｜文件｜`sb-node.sh`｜行号｜131–144、200–204｜证据｜无 `--confirm` 且不是终端时直接拒绝；密钥必须是 16 字节的 base64，没有默认口令｜风险等级｜无（此项）｜修复建议｜不要把密钥贴到聊天｜验证状态｜已核对
-
-项目｜sb-node｜版本｜工作区｜文件｜`systemd/sing-box-node.service`｜行号｜10–24｜证据｜`User=sing-box-node`，`CapabilityBoundingSet=` 为空，`NoNewPrivileges=true`｜风险等级｜无（此项）｜修复建议｜端口保持 ≥1024，这样不需要特权端口能力｜验证状态｜已核对（未在本机启动服务）
-
-项目｜sb-node｜版本｜工作区｜文件｜配置生成逻辑｜行号｜`sb-node.sh` 200–227｜证据｜用官方二进制 `sing-box check` 通过（监听放在临时目录，未 `run`）｜风险等级｜无（此项）｜修复建议｜VPS 上若服务起不来，看 `journalctl -u sing-box-node`｜验证状态｜已核对
-
-### 剩余风险（不是后门，但必须知道）
-
-项目｜SagerNet/sing-box｜版本｜v1.14.7｜文件｜发布包｜行号｜无｜证据｜官方资产没有单独的 GPG/minisign 文件，信任锚是 GitHub Releases digest｜风险等级｜Low｜修复建议｜发现 digest 变化或新安全公告时停止使用并重审｜验证状态｜已核对
-
-项目｜sb-node｜版本｜工作区｜文件｜`systemd/sing-box-node.service`｜行号｜沙箱段｜证据｜未在真实 VPS 上启动，沙箱是否与该版本完全兼容尚未在目标机验证｜风险等级｜待验证｜修复建议｜第一次安装后看服务是否保持 active｜验证状态｜待验证
-
-项目｜节点本身｜版本｜v1.14.7｜文件｜`config.json`｜行号｜运行时生成｜证据｜密钥正确的客户端可以使用这台机器访问公网。这是节点的功能，不是隐藏通道｜风险等级｜取决于密钥是否泄露｜修复建议｜权限保持 640/600；泄露后用 `sudo ./sb-node.sh --force --confirm` 换新密钥｜验证状态｜设计如此
-
-## 在 VPS 上怎么用
+下面是交付样例。需要先获得部署确认，准备专属 REALITY TLS 目标和匹配 HY2 域名的证书。HY2 证书链与未加密 PEM 私钥保留在受控位置，续期后通过受审计的 `--force` 重新安装，客户端同步更换凭据。
 
 ```bash
-sudo ./sb-node.sh --dry-run
-sudo ./sb-node.sh --confirm
+./sb-node.sh --dry-run --port 8443 --hy2-port 8443
+sudo ./sb-node.sh --confirm --port 8443 --hy2-port 8443 \
+  --reality-target tls.example.net --reality-server-name tls.example.net \
+  --hy2-server-name hy2.example.net \
+  --hy2-cert /path/to/fullchain.pem --hy2-key /path/to/privkey.pem
 sudo ./sb-node.sh --status
 sudo ./sb-node.sh --show
-sudo ./sb-node.sh --uninstall --confirm
 ```
 
-换密钥（会先备份旧配置）：
-
-```bash
-sudo ./sb-node.sh --force --confirm
-```
-
-卸载并删掉密钥文件：
-
-```bash
-sudo ./sb-node.sh --uninstall --purge --confirm
-```
-
-## 为什么是 Shadowsocks 2022，而不是 VLESS REALITY 或 Hysteria2
-
-书面原始任务没有要求实现 VLESS REALITY 或 Hysteria2。它要求审计 sing-box，并把 `233boy/sing-box`、`missuo/Hysteria2` **只当作安全检查项来源**，不执行、不继承其安装逻辑。随后要求的是一份能在 VPS 上跑的、可审核的自建节点脚本。
-
-本次选择官方文档中的 Shadowsocks 2022（仅 TCP + multiplex），原因是它满足“只信官方包、少权限、少外联、不伪装第三方”：
-
-| 方案 | 不选或选择的原因 |
-| --- | --- |
-| VLESS REALITY | 需要指定并伪装成外部 TLS 站点。这和原始约束“不把部署用于规避第三方地区限制或账户安全机制”冲突，配置面也更大（密钥、short id、目标站）。 |
-| Hysteria2 | 参照项目 `missuo/Hysteria2` 的装法是远程脚本、默认口令、ACME 和伪装站点。协议本身还要证书、通常要 UDP，ACME 会主动访问外部 CA。233boy 的服务单元以 root 运行。这些都不继承。 |
-| Shadowsocks 2022 | sing-box 官方入站。不需要域名、证书或伪装站点。高位 TCP 端口即可，systemd 不授予 capability。密钥随机生成，没有默认口令。 |
-
-因此当前 `sb-node.sh` **不包含** VLESS REALITY 或 Hysteria2。若复审要求改协议，应另开一版并重新审计，而不是把参照项目的安装脚本接进来。
-
-## 本次复审测试（未安装、未启动、未改主机、未输出密钥）
-
-记录文件：
-
-- `evidence/node-behavior-tests.txt`
-- `evidence/shellcheck-sb-node.txt`
-- `evidence/systemd-analyze-node.txt`
-- `evidence/sha256-basis.txt`
-
-| 测试 | 结果 |
-| --- | --- |
-| `--dry-run` 连续两次 | 退出码 0，输出一致。不下载、不安装。 |
-| 非 root 下执行安装、卸载、`--show` | 全部退出码 1，停在 root 检查。 |
-| 非法端口 0/22/80、非法 listen、未知参数 | 全部退出码 1。 |
-| 未安装时 `--status` | 退出码 0，只输出 `未安装 sing-box-node.service`。 |
-| 隔离挂载中重复执行安装 | 两次都退出码 1：`已有配置 ...`。下载、写程序、写 unit 都没有发生。占位配置未被改写，其中没有密钥字段。 |
-| 隔离环境中 root 且不带 `--confirm`、stdin 关闭 | 退出码 1：`非交互环境必须显式传入 --confirm`。未创建配置目录。 |
-| 隔离环境中卸载两次，再 `--purge` | 退出码都是 0。`systemctl` 被替换成本地假命令，没有连到主机 systemd。不带 purge 时配置原样保留；purge 后配置、程序、unit、备注都删除。脚本输出说明 SSH 和防火墙未改动。 |
-| 解压阶段失败 | 在不能改属主的隔离用户命名空间里，`tar -xzf` 退出码 2（归档内 uid 1001）。脚本因此停止。`systemctl` 调用次数为 0，没有执行到 `useradd`。这只证明异常退出会停住，不是 useradd 分支的测试。 |
-| 主机副作用 | `/etc/passwd` 与 `/etc/group` 的 SHA256 前后一致。当前用户读不了 `/etc/shadow`，所以没有对它做哈希。`/opt/sing-box-node`、`/etc/sing-box-node`、unit、用户、进程都不存在。 |
-
-`--show` 只在非 root 下调用了一次，被 root 检查拒绝。没有读取或打印密钥文件。
-
-ShellCheck 0.9.0：`shellcheck -S warning -x sb-node.sh` 退出码 0；默认级别（含 style/info）退出码也是 0。
-
-`systemd-analyze verify systemd/sing-box-node.service` 只报告 `/opt/sing-box-node/bin/sing-box` 不存在（本机按约束没有安装）。没有其他诊断。`systemd-analyze security` 无法执行：当前环境 PID 1 不是 systemd，且没有启动该服务。因此没有安全评分。评分留到独立复审者在一次性测试机上加载单元后再做。
+客户端使用节点公网地址。VLESS 客户端按受保护文件中的 SNI、UUID、flow、public key 和 short ID 配置 REALITY，使用支持 REALITY 的客户端 TLS 实现。HY2 客户端使用对应 SNI 和密码，并维持 TLS 验证。按最终监听设置分别审核 TCP 和 UDP 的云安全组与防火墙放行。

@@ -1,16 +1,16 @@
 # Sing-box 最小化安全审计方案 V2.0
 
-在你自己的 VPS 上安装节点，用这一个脚本：
+节点管理入口是 `sb-node.sh`。审计阶段先查看安装计划。
 
 ```bash
-sudo ./sb-node.sh --confirm
+./sb-node.sh --dry-run
 ```
 
-它会安装官方钉扎的 sing-box v1.14.7，随机生成密钥，并以非 root 用户启动。不改 SSH，不改防火墙。装好后你要自己在云安全组放行 TCP 端口（默认 8443）。
+节点脚本使用钉扎的官方 sing-box v1.14.7，以专用非 root 账户运行 VLESS + REALITY（TCP）和 Hysteria2（UDP）。安装须先获得部署确认，再按审核说明准备自有 REALITY 握手目标、HY2 证书及私钥。默认端口为 TCP 8443 与 UDP 8443，防火墙和云安全组由管理员独立审核。
 
 审核说明：[`docs/NODE_SCRIPT_REVIEW.md`](docs/NODE_SCRIPT_REVIEW.md)
 
-没有任何脚本能保证“永远没有漏洞”。这份脚本的审核结论是：没有后门、没有默认口令、没有隐藏外联、没有静默改防火墙或 SSH。上游程序若以后出现安全公告，需要人工换版本，不要自动更新。
+上游发布安全公告时，重新核对影响范围并人工更新版本锁。
 
 ## 快速结论
 
@@ -53,7 +53,7 @@ chmod +x mgmt/sb-min mgmt/*.sh mgmt/lib/*.sh scripts/*.sh
 ./scripts/audit-static.sh
 ```
 
-## 下一阶段（需你明确确认审计材料后）
+## 最小管理单元下一阶段（需明确确认审计材料）
 
 ```bash
 export SB_AUDIT_PHASE=0

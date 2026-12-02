@@ -15,13 +15,13 @@ readonly UNIT_SHA=c99244867d12c6fbdb16a97baa892f8394c1abc5731de707b52e4d8340bc0c
 readonly LEGACY_UNIT_SHA=fc781e9f3f30f392b02b75e84bd4a6bc1048fe838d21560026b4443f609ec70c
 readonly MARKER="${CONFIG_DIR}/.managed" MARKER_CONTENT=sing-box-node-v2
 
-PORT=8443 HY2_PORT= LISTEN=0.0.0.0 ACTION=install
-REALITY_TARGET= REALITY_TARGET_PORT=443 REALITY_NAME= HY2_NAME= HY2_CERT= HY2_KEY=
+PORT=8443 HY2_PORT='' LISTEN=0.0.0.0 ACTION=install
+REALITY_TARGET='' REALITY_TARGET_PORT=443 REALITY_NAME='' HY2_NAME='' HY2_CERT='' HY2_KEY=''
 CONFIRM=0 DRY_RUN=0 FORCE=0 PURGE=0
-ARCH= ASSET= ASSET_URL= ASSET_SHA= ASSET_SIZE=
-TX= ATOMIC_TMP= KEEP_BACKUP=0 COMMITTED=0 SYSTEMD_TOUCHED=0 ACCOUNT_CREATED=0
+ARCH='' ASSET='' ASSET_URL='' ASSET_SHA='' ASSET_SIZE=''
+TX='' ATOMIC_TMP='' KEEP_BACKUP=0 COMMITTED=0 SYSTEMD_TOUCHED=0 ACCOUNT_CREATED=0
 MANAGER_ACTIVE=inactive MANAGER_ENABLED=disabled
-SERVICE_UID= SERVICE_GID= MANAGED=0
+SERVICE_UID='' SERVICE_GID='' MANAGED=0
 declare -a CHANGED=() CREATED_DIRS=()
 declare -A SNAPSHOTS=()
 
@@ -91,8 +91,9 @@ valid_port() {
 }
 
 validate_inputs() {
-  valid_port "$PORT" 1024 && valid_port "$HY2_PORT" 1024 \
-    && valid_port "$REALITY_TARGET_PORT" 1 || die "端口不合法，节点必须使用 1024–65535"
+  if ! valid_port "$PORT" 1024 || ! valid_port "$HY2_PORT" 1024 || ! valid_port "$REALITY_TARGET_PORT" 1; then
+    die "端口不合法，节点必须使用 1024–65535"
+  fi
   python3 - "$LISTEN" "$REALITY_TARGET" "$REALITY_NAME" "$HY2_NAME" <<'PY' || die "监听地址或 TLS 主机名不合法"
 import ipaddress
 import re
@@ -220,12 +221,13 @@ PY
 }
 
 verify_account() {
-  local row group shadow login_hash uid_min gid_min
+  local row group shadow login_hash group_shadow group_hash group_admins group_members uid_min gid_min
   row="$(getent passwd "$SERVICE_USER")" || die "缺少本地节点账户"
   group="$(getent group "$SERVICE_USER")" || die "缺少节点专用组"
   # Match the local databases as well as NSS, and check reverse lookups.
-  grep -Fxq -- "$row" /etc/passwd && grep -Fxq -- "$group" /etc/group \
-    || die "拒绝非本地账户或组"
+  if ! grep -Fxq -- "$row" /etc/passwd || ! grep -Fxq -- "$group" /etc/group; then
+    die "拒绝非本地账户或组"
+  fi
   local name passwd home shell group_name group_id members
   IFS=: read -r name passwd SERVICE_UID SERVICE_GID _ home shell <<< "$row"
   IFS=: read -r group_name _ group_id members <<< "$group"
@@ -241,14 +243,19 @@ verify_account() {
     && "$(getent group "$SERVICE_GID")" == "$group" \
     && "$(id -G -- "$SERVICE_USER")" == "$SERVICE_GID" ]] \
     || die "节点用户或组属性不符合最小权限要求"
-  awk -F: -v uid="$SERVICE_UID" -v gid="$SERVICE_GID" -v name="$SERVICE_USER" \
+  if ! awk -F: -v uid="$SERVICE_UID" -v gid="$SERVICE_GID" -v name="$SERVICE_USER" \
     '$3 == uid && $1 != name || $4 == gid && $1 != name {bad=1} END {exit bad}' /etc/passwd \
-    && awk -F: -v gid="$SERVICE_GID" -v name="$SERVICE_USER" \
-      '$3 == gid && $1 != name {bad=1} END {exit bad}' /etc/group \
-    || die "节点 UID 或 GID 已由其它账户共用"
+    || ! awk -F: -v gid="$SERVICE_GID" -v name="$SERVICE_USER" \
+      '$3 == gid && $1 != name {bad=1} END {exit bad}' /etc/group; then
+    die "节点 UID 或 GID 已由其它账户共用"
+  fi
   shadow="$(getent shadow "$SERVICE_USER")" || die "无法核验节点账户锁定状态"
   login_hash="${shadow#*:}"
   case "${login_hash%%:*}" in '!'*|'*'*) ;; *) die "节点账户密码未锁定" ;; esac
+  group_shadow="$(getent gshadow "$SERVICE_USER")" || die "无法核验节点组锁定状态"
+  IFS=: read -r _ group_hash group_admins group_members <<< "$group_shadow"
+  [[ -z "$group_admins" && -z "$group_members" ]] || die "节点组存在额外成员或管理员"
+  case "$group_hash" in '!'*|'*'*) ;; *) die "节点组密码未锁定" ;; esac
   check_dir "$STATE_DIR" "$SERVICE_UID"
   if exists "$STATE_DIR"; then
     [[ "$(stat -c '%g' -- "$STATE_DIR")" == "$SERVICE_GID" ]] || die "状态目录组不符"
@@ -256,7 +263,7 @@ verify_account() {
 }
 
 inspect_manager() {
-  local row property value fragment= dropins= load= active= enabled= rc=0
+  local row property value fragment='' dropins='' load='' active='' enabled='' rc=0
   row="$(systemctl show "$UNIT_NAME" -p FragmentPath -p DropInPaths -p LoadState \
     -p ActiveState -p UnitFileState 2>/dev/null)" || rc=$?
   while IFS='=' read -r property value; do
@@ -451,12 +458,13 @@ stage_configuration() {
   [[ -f "$HY2_CERT" && -f "$HY2_KEY" ]] || die "HY2 需要已签发的 PEM 证书链和私钥"
   install -m 0600 -- "$HY2_CERT" "$stage/hy2.crt"
   install -m 0600 -- "$HY2_KEY" "$stage/hy2.key"
-  openssl x509 -in "$stage/hy2.crt" -noout -pubkey >"$stage/cert.pub" 2>/dev/null \
-    && openssl pkey -in "$stage/hy2.key" -passin pass: -pubout >"$stage/key.pub" 2>/dev/null \
-    && cmp -s -- "$stage/cert.pub" "$stage/key.pub" \
-    && openssl verify -partial_chain -trusted "$stage/hy2.crt" -untrusted "$stage/hy2.crt" \
-      -verify_hostname "$HY2_NAME" -purpose sslserver "$stage/hy2.crt" >/dev/null 2>&1 \
-    || die "HY2 证书名称、有效期、用途或私钥不匹配"
+  if ! openssl x509 -in "$stage/hy2.crt" -noout -pubkey >"$stage/cert.pub" 2>/dev/null \
+    || ! openssl pkey -in "$stage/hy2.key" -passin pass: -pubout >"$stage/key.pub" 2>/dev/null \
+    || ! cmp -s -- "$stage/cert.pub" "$stage/key.pub" \
+    || ! openssl verify -partial_chain -trusted "$stage/hy2.crt" -untrusted "$stage/hy2.crt" \
+      -verify_hostname "$HY2_NAME" -purpose sslserver "$stage/hy2.crt" >/dev/null 2>&1; then
+    die "HY2 证书名称、有效期、用途或私钥不匹配"
+  fi
   python3 - "$stage" "$CONFIG_DIR" "$LISTEN" "$PORT" "$HY2_PORT" \
     "$REALITY_TARGET" "$REALITY_TARGET_PORT" "$REALITY_NAME" "$HY2_NAME" <<'PY' \
     || die "生成双协议配置失败"
@@ -504,6 +512,8 @@ cfg = {
             },
         },
     ],
+    "dns": {"servers": [{"type": "local", "tag": "system-dns"}]},
+    "route": {"default_domain_resolver": "system-dns"},
     "outbounds": [{"type": "direct", "tag": "direct"}],
 }
 
@@ -557,7 +567,7 @@ PY
 }
 
 service_health() {
-  local display="${1:-normal}" pid stable=0 last= endpoints proto addr port sockets endpoint i
+  local display="${1:-normal}" pid stable=0 last='' endpoints proto addr port sockets endpoint i
   endpoints="$(inbound_endpoints 2>/dev/null)" || return 1
   for (( i=0; i<10; i++ )); do
     pid="$(systemctl show "$UNIT_NAME" -p MainPID --value 2>/dev/null)" || return 1
@@ -666,8 +676,10 @@ install_node() {
   replace_file "$stage/marker" "$MARKER" 0600 root root
   replace_file "$stage/$UNIT_NAME" "$UNIT_PATH" 0644 root root
   SYSTEMD_TOUCHED=1
-  systemctl daemon-reload && systemctl enable "$UNIT_NAME" >/dev/null 2>&1 \
-    && systemctl start "$UNIT_NAME" >/dev/null 2>&1 || die "systemd 无法启用或启动节点"
+  if ! systemctl daemon-reload || ! systemctl enable "$UNIT_NAME" >/dev/null 2>&1 \
+    || ! systemctl start "$UNIT_NAME" >/dev/null 2>&1; then
+    die "systemd 无法启用或启动节点"
+  fi
   service_health || die "节点未通过进程和端口健康检查"
   if [[ -n "${SNAPSHOTS[$CONFIG_DIR/config.json]}" ]]; then
     KEEP_BACKUP=1

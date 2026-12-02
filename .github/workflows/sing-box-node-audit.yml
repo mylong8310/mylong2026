@@ -3,11 +3,6 @@ name: Sing-box node isolation audit
 on:
   push:
     branches: [audit/sing-box-dual-protocol]
-    paths:
-      - .github/workflows/sing-box-node-audit.yml
-      - sing-box-security-audit/sb-node.sh
-      - sing-box-security-audit/systemd/sing-box-node.service
-      - sing-box-security-audit/scripts/test-node-isolated.sh
 
 permissions:
   contents: read

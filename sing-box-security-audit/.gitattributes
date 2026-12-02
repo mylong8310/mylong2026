@@ -1,0 +1,3 @@
+/sb-node.sh text eol=lf
+/scripts/test-node-isolated.sh text eol=lf
+/systemd/sing-box-node.service text eol=lf
