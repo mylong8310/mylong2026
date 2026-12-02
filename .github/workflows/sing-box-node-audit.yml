@@ -1,0 +1,41 @@
+name: Sing-box node isolation audit
+
+on:
+  push:
+    branches: [audit/sing-box-dual-protocol]
+    paths:
+      - .github/workflows/sing-box-node-audit.yml
+      - sing-box-security-audit/sb-node.sh
+      - sing-box-security-audit/systemd/sing-box-node.service
+      - sing-box-security-audit/scripts/test-node-isolated.sh
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 12
+    steps:
+      - name: Fetch the exact source commit
+        run: |
+          git init .
+          git fetch --depth 1 https://github.com/mylong8310/mylong2026.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify the shell sources
+        working-directory: sing-box-security-audit
+        run: |
+          bash --version | head -n 1
+          shellcheck --version
+          bash -n sb-node.sh scripts/test-node-isolated.sh
+          shellcheck -x sb-node.sh scripts/test-node-isolated.sh
+      - name: Verify protocols, transactional recovery and the systemd sandbox
+        working-directory: sing-box-security-audit
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT \
+            bash scripts/test-node-isolated.sh

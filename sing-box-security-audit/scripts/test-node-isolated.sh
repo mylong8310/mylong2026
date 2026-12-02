@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# Root integration tests. Run only on a fresh GitHub-hosted VM.
+set +x
+set -euo pipefail
+umask 077
+
+[[ "$EUID" == 0 && "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted \
+  && "$(ps -p 1 -o comm=)" == systemd ]] || { echo "需要临时 GitHub 托管 systemd VM" >&2; exit 1; }
+
+unit=sing-box-node.service
+core=/opt/sing-box-node/bin/sing-box
+base=/etc/sing-box-node
+config="$base/config.json"
+note=/root/sing-box-node.txt
+unitfile="/etc/systemd/system/$unit"
+backups=/var/backups/sing-box-node
+for target in "$base" /var/lib/sing-box-node "$note" /opt/sing-box-node "$unitfile" "$backups"; do
+  [[ ! -e "$target" && ! -L "$target" ]]
+done
+if getent passwd sing-box-node >/dev/null || getent group sing-box-node >/dev/null; then
+  echo "测试用户或组已经存在，停止测试" >&2
+  exit 1
+fi
+
+tmp="$(mktemp -d)"
+declare -a children=()
+step=init
+cleanup() {
+  local pid rc=$?
+  for pid in "${children[@]}"; do kill "$pid" 2>/dev/null || true; done
+  rm -rf -- "$tmp"
+  if (( rc )); then printf 'FAIL %s (exit %s)\n' "$step" "$rc" >&2; fi
+}
+trap cleanup EXIT
+
+pass() { printf 'PASS %s\n' "$step"; }
+
+node() {
+  bash ./sb-node.sh "$@" >>"$tmp/node-output" 2>&1
+}
+
+reject() {
+  if "$@"; then printf 'unexpected success in %s\n' "$step" >&2; exit 1; fi
+}
+
+printf 'runner arch=%s kernel=%s\n' "$(uname -m)" "$(uname -r)"
+systemd --version | head -n 1
+openssl version
+
+step="dry-run and argument guards"
+bash ./sb-node.sh --dry-run >"$tmp/dry-a"
+bash ./sb-node.sh --dry-run >"$tmp/dry-b"
+cmp -s "$tmp/dry-a" "$tmp/dry-b"
+grep -q '8443/tcp' "$tmp/dry-a"
+grep -q '8443/udp' "$tmp/dry-a"
+reject node --dry-run --port 08000
+reject node --dry-run --hy2-port 65536
+reject node --dry-run --listen 256.0.0.1
+reject node --status --uninstall
+reject node
+reject node --status
+[[ ! -e "$unitfile" && ! -e "$backups" ]]
+pass
+
+step="fixture TLS, HTTP and UDP on loopback"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -keyout "$tmp/fixture.key" -out "$tmp/fixture.crt" -days 1 \
+  -subj /CN=hy2.test -addext 'subjectAltName=DNS:hy2.test,DNS:tls.test' \
+  >/dev/null 2>&1
+openssl s_server -accept 127.0.0.1:19443 -tls1_3 -groups X25519 -alpn h2 \
+  -cert "$tmp/fixture.crt" -key "$tmp/fixture.key" -www >"$tmp/tls-log" 2>&1 &
+children+=("$!")
+mkdir "$tmp/http"
+printf 'sing-box-loopback-ok\n' >"$tmp/http/index.html"
+python3 -m http.server 19444 --bind 127.0.0.1 --directory "$tmp/http" >"$tmp/http-log" 2>&1 &
+children+=("$!")
+python3 - "$tmp/udp-ready" <<'PY' >"$tmp/udp-log" 2>&1 &
+import pathlib
+import socket
+import sys
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind(("127.0.0.1", 19445))
+pathlib.Path(sys.argv[1]).touch()
+while True:
+    data, address = sock.recvfrom(1024)
+    sock.sendto(data, address)
+PY
+children+=("$!")
+for (( attempt=0; attempt<40; attempt++ )); do
+  [[ -f "$tmp/udp-ready" ]] && curl -fsS http://127.0.0.1:19444/ >/dev/null 2>&1 \
+    && ss -H -ltn 'sport = :19443' | grep -q '127.0.0.1:19443' && break
+  sleep .1
+done
+[[ -f "$tmp/udp-ready" ]] && curl -fsS http://127.0.0.1:19444/ >/dev/null
+pass
+
+args=(--confirm --listen 127.0.0.1 --port 18443 --reality-target 127.0.0.1
+  --reality-target-port 19443 --reality-server-name tls.test --hy2-server-name hy2.test
+  --hy2-cert "$tmp/fixture.crt" --hy2-key "$tmp/fixture.key")
+
+step="missing or modified bundled unit fails before mutation"
+mkdir "$tmp/unit-test" "$tmp/unit-test/systemd"
+cp sb-node.sh "$tmp/unit-test/"
+reject bash "$tmp/unit-test/sb-node.sh" "${args[@]}" >>"$tmp/node-output" 2>&1
+grep -q '配套 systemd 单元' "$tmp/node-output"
+printf 'tampered\n' >"$tmp/unit-test/systemd/$unit"
+reject bash "$tmp/unit-test/sb-node.sh" "${args[@]}" >>"$tmp/node-output" 2>&1
+[[ ! -e "$backups" && ! -e "$unitfile" ]]
+pass
+
+step="service user collision fails before mutation"
+useradd --no-create-home --shell /bin/bash sing-box-node
+reject node "${args[@]}"
+grep -q '未由脚本托管的同名用户' "$tmp/node-output"
+[[ "$(getent passwd sing-box-node | cut -d: -f7)" == /bin/bash && ! -e "$backups" ]]
+userdel sing-box-node
+pass
+
+step="official archive and real systemd install"
+node "${args[@]}"
+systemctl is-enabled --quiet "$unit"
+systemctl is-active --quiet "$unit"
+[[ "$(stat -c '%u:%a' "$note")" == 0:600 ]]
+[[ "$(stat -c '%u:%a' "$config")" == 0:640 ]]
+[[ "$(stat -c '%u:%a' "$base/hy2.key")" == 0:640 ]]
+[[ "$(stat -c '%u:%a' /opt/sing-box-node/bin/libcronet.so)" == 0:644 ]]
+"$core" version
+systemd-analyze verify "$unitfile"
+systemd-analyze security --offline=yes "$unitfile"
+node --show
+node --status
+pass
+
+step="VLESS REALITY and Hysteria2 authenticated loopback traffic"
+python3 - "$note" "$tmp" <<'PY'
+import json
+import pathlib
+import sys
+
+note, tmp = map(pathlib.Path, sys.argv[1:])
+details = json.loads(note.read_text())
+reality, hy2 = details["vless_reality"], details["hysteria2"]
+config = {
+    "log": {"disabled": True},
+    "inbounds": [
+        {"type": "socks", "tag": "reality-test", "listen": "127.0.0.1", "listen_port": 19481},
+        {"type": "socks", "tag": "hy2-test", "listen": "127.0.0.1", "listen_port": 19482},
+    ],
+    "outbounds": [
+        {"type": "vless", "tag": "reality-test", "server": "127.0.0.1",
+         "server_port": reality["port"], "uuid": reality["uuid"], "flow": reality["flow"],
+         "tls": {"enabled": True, "server_name": reality["server_name"],
+                 "utls": {"enabled": True, "fingerprint": "chrome"},
+                 "reality": {"enabled": True, "public_key": reality["public_key"],
+                             "short_id": reality["short_id"]}}},
+        {"type": "hysteria2", "tag": "hy2-test", "server": "127.0.0.1",
+         "server_port": hy2["port"], "password": hy2["password"],
+         "tls": {"enabled": True, "server_name": hy2["server_name"],
+                 "certificate_path": str(tmp / "fixture.crt")}},
+    ],
+    "route": {"rules": [
+        {"inbound": ["reality-test"], "action": "route", "outbound": "reality-test"},
+        {"inbound": ["hy2-test"], "action": "route", "outbound": "hy2-test"},
+    ]},
+}
+(tmp / "client.json").write_text(json.dumps(config))
+PY
+"$core" check -c "$tmp/client.json" >"$tmp/client-check" 2>&1
+"$core" run -c "$tmp/client.json" >"$tmp/client-log" 2>&1 &
+children+=("$!")
+for client_port in 19481 19482; do
+  for (( attempt=0; attempt<20; attempt++ )); do
+    if result="$(curl -fsS --noproxy '' --max-time 3 --socks5-hostname "127.0.0.1:$client_port" \
+      http://127.0.0.1:19444/ 2>/dev/null)"; then break; fi
+    sleep .25
+  done
+  [[ "$result" == sing-box-loopback-ok ]]
+  unset result
+done
+python3 - <<'PY'
+import socket
+import struct
+
+with socket.create_connection(("127.0.0.1", 19482), timeout=5) as control, \
+        control.makefile("rb") as stream, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+    control.sendall(b"\x05\x01\x00")
+    assert stream.read(2) == b"\x05\x00"
+    control.sendall(b"\x05\x03\x00\x01" + b"\x00" * 6)
+    assert stream.read(4) == b"\x05\x00\x00\x01"
+    host = socket.inet_ntoa(stream.read(4))
+    port, = struct.unpack("!H", stream.read(2))
+    address = b"\x00\x00\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", 19445)
+    udp.settimeout(8)
+    udp.sendto(address + b"udp-round-trip", (host, port))
+    assert udp.recvfrom(1024)[0] == address + b"udp-round-trip"
+PY
+pass
+
+step="repeat install and certificate mismatch leave running config intact"
+old_files=("$config" "$note" "$unitfile" "$core" "$base/hy2.key")
+sha256sum "${old_files[@]}" >"$tmp/previous-sums"
+reject node "${args[@]}"
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$tmp/other.key"
+reject node "${args[@]}" --force --hy2-key "$tmp/other.key"
+grep -q 'HY2 证书名称' "$tmp/node-output"
+sha256sum --status -c "$tmp/previous-sums"
+systemctl is-active --quiet "$unit"
+pass
+
+step="occupied UDP port rolls back all previous files and restarts the previous service"
+reject node "${args[@]}" --force --hy2-port 19445
+grep -q '已回滚节点文件和服务状态' "$tmp/node-output"
+sha256sum --status -c "$tmp/previous-sums"
+systemctl is-active --quiet "$unit"
+systemctl is-enabled --quiet "$unit"
+node --status
+pass
+
+step="status returns failure for stopped service; console and journal contain no credentials"
+systemctl stop "$unit"
+reject node --status
+systemctl start "$unit"
+node --status
+journalctl -u "$unit" --no-pager -o cat >"$tmp/journal"
+python3 - "$config" "$note" "$tmp/node-output" "$tmp/journal" <<'PY'
+import json
+import pathlib
+import sys
+
+config, note, output, journal = map(pathlib.Path, sys.argv[1:])
+data = json.loads(config.read_text())["inbounds"]
+vless, hy2 = data
+public = json.loads(note.read_text())["vless_reality"]
+secrets = [vless["users"][0]["uuid"], vless["tls"]["reality"]["private_key"],
+           vless["tls"]["reality"]["short_id"][0], hy2["users"][0]["password"], public["public_key"]]
+text = output.read_text() + journal.read_text()
+if any(value in text for value in secrets) or "PRIVATE KEY-----" in text:
+    sys.exit(1)
+PY
+pass
+
+step="uninstall refuses unowned unit and preserves neighbour files and account"
+printf 'fixture\n' > /opt/sing-box-node/foreign-file
+printf 'fixture\n' > "$base/foreign-file"
+cp -a "$unitfile" "$tmp/known-unit"
+printf '\n# unmanaged change\n' >>"$unitfile"
+reject node --uninstall --purge --confirm
+cp -a "$tmp/known-unit" "$unitfile"
+systemctl is-active --quiet "$unit"
+node --uninstall --confirm
+node --uninstall --confirm
+[[ ! -e "$unitfile" && ! -e "$core" && -e "$config" && -e "$note" ]]
+node --uninstall --purge --confirm
+node --uninstall --purge --confirm
+[[ ! -e "$config" && ! -e "$note" && ! -e "$base/hy2.key" && -f "$base/.managed" ]]
+[[ -f /opt/sing-box-node/foreign-file && -f "$base/foreign-file" ]]
+getent passwd sing-box-node >/dev/null
+pass
+
+printf 'Completed real systemd and loopback protocol tests.\n'

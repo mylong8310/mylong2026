@@ -1,476 +1,744 @@
 #!/usr/bin/env bash
-# sb-node.sh — 在你自己的 Linux VPS 上安装并启动一个带认证的 sing-box 节点。
-#
-# 安全边界（脚本自身）：
-# - 只从 GitHub 官方 Releases 下载钉扎版本 v1.14.7，并比对可信 SHA256。
-# - 不执行任何远程脚本，不关闭 TLS 校验，不自动更新。
-# - 随机生成密钥，不用默认口令；密钥不进 journal。
-# - 服务以 sing-box-node 用户运行，不授予 root capability。
-# - 不修改 SSH、防火墙、DNS、其他服务。
-# - 非交互且未带 --confirm 时拒绝执行，避免被 curl|bash 误跑。
-#
-# 做不到的事：不能证明 sing-box 或操作系统“永远没有漏洞”。
-# 出现官方安全公告时，应停止使用并人工更换钉扎版本，而不是追 latest。
-#
-# shellcheck shell=bash
-
+# Install and manage the two sing-box node inbounds using the V2.0 audit boundaries.
+set +x
 set -euo pipefail
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+export LC_ALL=C
+umask 077
 
-VERSION="1.14.7"
-TAG="v1.14.7"
-PREFIX="/opt/sing-box-node"
-CONFIG_DIR="/etc/sing-box-node"
-STATE_DIR="/var/lib/sing-box-node"
-UNIT_NAME="sing-box-node.service"
-UNIT_PATH="/etc/systemd/system/${UNIT_NAME}"
-CLIENT_NOTE="/root/sing-box-node.txt"
-BACKUP_ROOT="/var/backups/sing-box-node"
-SERVICE_USER="sing-box-node"
-AMD64_SHA256="f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a"
-AMD64_SIZE="32006206"
-ARM64_SHA256="281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a"
-ARM64_SIZE="29416390"
+readonly VERSION=1.14.7 TAG=v1.14.7
+readonly PREFIX=/opt/sing-box-node CONFIG_DIR=/etc/sing-box-node STATE_DIR=/var/lib/sing-box-node
+readonly UNIT_NAME=sing-box-node.service SERVICE_USER=sing-box-node
+readonly UNIT_PATH=/etc/systemd/system/sing-box-node.service CLIENT_NOTE=/root/sing-box-node.txt
+readonly BACKUP_ROOT=/var/backups/sing-box-node
+readonly UNIT_SHA=c99244867d12c6fbdb16a97baa892f8394c1abc5731de707b52e4d8340bc0c11
+readonly LEGACY_UNIT_SHA=fc781e9f3f30f392b02b75e84bd4a6bc1048fe838d21560026b4443f609ec70c
+readonly MARKER="${CONFIG_DIR}/.managed" MARKER_CONTENT=sing-box-node-v2
 
-PORT="8443"
-LISTEN="0.0.0.0"
-CONFIRM=0
-DRY_RUN=0
-FORCE=0
-DO_UNINSTALL=0
-PURGE=0
-DO_STATUS=0
-DO_SHOW=0
+PORT=8443 HY2_PORT= LISTEN=0.0.0.0 ACTION=install
+REALITY_TARGET= REALITY_TARGET_PORT=443 REALITY_NAME= HY2_NAME= HY2_CERT= HY2_KEY=
+CONFIRM=0 DRY_RUN=0 FORCE=0 PURGE=0
+ARCH= ASSET= ASSET_URL= ASSET_SHA= ASSET_SIZE=
+TX= ATOMIC_TMP= KEEP_BACKUP=0 COMMITTED=0 SYSTEMD_TOUCHED=0 ACCOUNT_CREATED=0
+MANAGER_ACTIVE=inactive MANAGER_ENABLED=disabled
+SERVICE_UID= SERVICE_GID= MANAGED=0
+declare -a CHANGED=() CREATED_DIRS=()
+declare -A SNAPSHOTS=()
 
-die() {
-  printf 'error: %s\n' "$*" >&2
-  exit 1
-}
-
-info() {
-  printf '%s\n' "$*"
-}
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+info() { printf '%s\n' "$*"; }
 
 usage() {
   cat <<'EOF'
-用法（在 VPS 上，用 root）:
-  sudo ./sb-node.sh --confirm
-  sudo ./sb-node.sh --confirm --port 8443 --listen 0.0.0.0
+sudo ./sb-node.sh --confirm --reality-target tls.example.net \
+  --reality-server-name tls.example.net --hy2-server-name hy2.example.net \
+  --hy2-cert /path/to/fullchain.pem --hy2-key /path/to/privkey.pem
 
-其他:
-  ./sb-node.sh --dry-run          只打印将要做的事
-  sudo ./sb-node.sh --status      查看服务是否在跑（不显示密钥）
-  sudo ./sb-node.sh --show        显示已写入的连接参数
-  sudo ./sb-node.sh --uninstall --confirm
-  sudo ./sb-node.sh --uninstall --purge --confirm
-
-说明:
-  节点协议是 sing-box 官方 Shadowsocks 2022（仅 TCP + multiplex）。
-  密钥在安装时随机生成。
-  脚本不放行防火墙、不改 SSH。装好后需要你自己在云安全组放行对应 TCP 端口。
+--port 8443               VLESS + REALITY TCP 端口
+--hy2-port PORT           Hysteria2 UDP 端口，默认与 --port 相同
+--listen 0.0.0.0          IPv4 或 IPv6 监听地址
+--reality-target-port 443 自有 REALITY 握手目标的 TLS 端口
+--force                   备份并更换两套节点凭据，或迁移旧版节点
+--dry-run                 查看计划，不下载、不写入
+--status                  检查 systemd 和监听端口
+--show                    显示非敏感连接信息
+--uninstall --confirm     停止节点并移除托管程序和 unit，保留配置
+--uninstall --purge --confirm
+                          同时移除节点当前配置和凭据
 EOF
 }
 
 parse_args() {
-  while [[ $# -gt 0 ]]; do
+  local positional=0
+  while (( $# )); do
     case "$1" in
       --confirm) CONFIRM=1; shift ;;
       --dry-run) DRY_RUN=1; shift ;;
       --force) FORCE=1; shift ;;
-      --uninstall) DO_UNINSTALL=1; shift ;;
       --purge) PURGE=1; shift ;;
-      --status) DO_STATUS=1; shift ;;
-      --show) DO_SHOW=1; shift ;;
-      --port)
-        [[ $# -ge 2 ]] || die "--port 需要端口号"
-        PORT="$2"
-        shift 2
-        ;;
-      --listen)
-        [[ $# -ge 2 ]] || die "--listen 需要地址"
-        LISTEN="$2"
-        shift 2
-        ;;
+      --uninstall|--status|--show)
+        [[ "$ACTION" == install ]] || die "只接受一个操作"
+        ACTION="${1#--}"; shift ;;
+      --port|--hy2-port|--listen|--reality-target|--reality-target-port|--reality-server-name|--hy2-server-name|--hy2-cert|--hy2-key)
+        [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "选项缺少值"
+        positional=1
+        case "$1" in
+          --port) PORT="$2" ;;
+          --hy2-port) HY2_PORT="$2" ;;
+          --listen) LISTEN="$2" ;;
+          --reality-target) REALITY_TARGET="$2" ;;
+          --reality-target-port) REALITY_TARGET_PORT="$2" ;;
+          --reality-server-name) REALITY_NAME="$2" ;;
+          --hy2-server-name) HY2_NAME="$2" ;;
+          --hy2-cert) HY2_CERT="$2" ;;
+          --hy2-key) HY2_KEY="$2" ;;
+        esac
+        shift 2 ;;
       -h|--help|help) usage; exit 0 ;;
-      *) die "未知参数: $1（用 --help）" ;;
+      *) die "未知选项，请使用 --help" ;;
     esac
   done
+  if [[ "$ACTION" != install ]]; then
+    (( ! positional && ! FORCE )) || die "此操作不支持安装参数"
+    [[ "$ACTION" == uninstall || ( "$PURGE$CONFIRM$DRY_RUN" == 000 ) ]] || die "查询操作不支持变更参数"
+  fi
+  [[ "$ACTION" == uninstall || "$PURGE" == 0 ]] || die "--purge 仅用于卸载"
+  HY2_PORT="${HY2_PORT:-$PORT}"
 }
 
 valid_port() {
-  local p="$1"
-  [[ "${p}" =~ ^[0-9]+$ ]] || return 1
-  [[ "${p}" -ge 1024 && "${p}" -le 65535 ]] || return 1
-  [[ "${p}" != "22" && "${p}" != "53" ]] || return 1
-  return 0
+  [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 >= $2 && $1 <= 65535 ))
 }
 
-valid_listen() {
-  local ip="$1" o
-  case "${ip}" in
-    0.0.0.0|::) return 0 ;;
-  esac
-  [[ "${ip}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
-  for o in "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"; do
-    [[ "${o}" -le 255 ]] || return 1
-  done
-  return 0
-}
+validate_inputs() {
+  valid_port "$PORT" 1024 && valid_port "$HY2_PORT" 1024 \
+    && valid_port "$REALITY_TARGET_PORT" 1 || die "端口不合法，节点必须使用 1024–65535"
+  python3 - "$LISTEN" "$REALITY_TARGET" "$REALITY_NAME" "$HY2_NAME" <<'PY' || die "监听地址或 TLS 主机名不合法"
+import ipaddress
+import re
+import sys
 
-require_root() {
-  [[ "$(id -u)" -eq 0 ]] || die "安装/卸载需要 root：sudo ./sb-node.sh --confirm"
+listen, target, *names = sys.argv[1:]
+def is_ip(value):
+    try:
+        ipaddress.ip_address(value)
+        return "%" not in value
+    except ValueError:
+        return False
+
+def is_name(value):
+    return len(value) <= 253 and "." in value and all(
+        re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+        for label in value.split(".")
+    ) and not is_ip(value)
+
+sys.exit(not (is_ip(listen) and (not target or is_ip(target) or is_name(target))
+              and all(not name or is_name(name) for name in names)))
+PY
 }
 
 require_tools() {
-  local c
-  for c in curl sha256sum tar python3 systemctl install useradd id stat; do
-    command -v "${c}" >/dev/null 2>&1 || die "缺少命令: ${c}"
+  local cmd
+  for cmd; do
+    command -v "$cmd" >/dev/null 2>&1 || die "缺少命令 $cmd"
   done
 }
 
-confirm_or_refuse() {
-  if [[ "${CONFIRM}" -eq 1 ]]; then
-    return 0
+select_asset() {
+  case "$(uname -m)" in
+    x86_64|amd64)
+      ARCH=amd64
+      ASSET_SHA=f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a
+      ASSET_SIZE=32006206 ;;
+    aarch64|arm64)
+      ARCH=arm64
+      ASSET_SHA=281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a
+      ASSET_SIZE=29416390 ;;
+    *) die "仅支持 Linux amd64 和 arm64" ;;
+  esac
+  ASSET="sing-box-$VERSION-linux-$ARCH"
+  ASSET_URL="https://github.com/SagerNet/sing-box/releases/download/$TAG/$ASSET.tar.gz"
+}
+
+file_sha() { sha256sum -- "$1" | cut -d ' ' -f 1; }
+exists() { [[ -e "$1" || -L "$1" ]]; }
+
+# Check existing directories before using any descendant. Managed files must not
+# be linked elsewhere, including via hard links.
+check_dir() {
+  local path="$1" owner="$2" mode
+  exists "$path" || return 0
+  [[ -d "$path" && ! -L "$path" && "$(stat -c '%u' -- "$path")" == "$owner" ]] \
+    || die "目录类型或属主不符：$path"
+  mode="$(stat -c '%a' -- "$path")"
+  (( (8#$mode & 07022) == 0 )) || die "目录权限不符：$path"
+}
+
+check_file() {
+  local path="$1" mode
+  exists "$path" || return 0
+  [[ -f "$path" && ! -L "$path" && "$(stat -c '%u:%h' -- "$path")" == 0:1 ]] \
+    || die "文件类型、属主或链接数不符：$path"
+  mode="$(stat -c '%a' -- "$path")"
+  (( (8#$mode & 07022) == 0 )) || die "文件权限不符：$path"
+}
+
+read_unit_hash() {
+  if exists "$UNIT_PATH"; then file_sha "$UNIT_PATH"; fi
+}
+
+inspect_paths() {
+  local path installed_hash
+  for path in /opt /etc /var /var/lib /var/backups /etc/systemd /etc/systemd/system /root \
+    "$PREFIX" "$PREFIX/bin" "$CONFIG_DIR" "$BACKUP_ROOT"; do
+    check_dir "$path" 0
+  done
+  if exists "$BACKUP_ROOT"; then
+    [[ "$(stat -c '%a' -- "$BACKUP_ROOT")" == 700 ]] || die "备份目录必须为 0700"
   fi
-  if [[ -t 0 ]]; then
-    info "即将修改本机：安装官方 sing-box ${TAG}，创建用户 ${SERVICE_USER}，监听 ${LISTEN}:${PORT}。"
-    info "不会修改 SSH 和防火墙。输入 YES 继续，其他键取消。"
-    local answer
-    read -r answer
-    [[ "${answer}" == "YES" ]] || die "已取消"
-    return 0
+  for path in "$UNIT_PATH" "$CLIENT_NOTE" "$MARKER" "$CONFIG_DIR/config.json" \
+    "$CONFIG_DIR/hy2.crt" "$CONFIG_DIR/hy2.key" "$PREFIX/VERSION" \
+    "$PREFIX/bin/sing-box" "$PREFIX/bin/libcronet.so"; do
+    check_file "$path"
+  done
+  installed_hash="$(read_unit_hash)"
+  case "$installed_hash" in
+    ""|"$UNIT_SHA"|"$LEGACY_UNIT_SHA") ;;
+    *) die "同名单元不属于当前脚本，拒绝覆盖或卸载" ;;
+  esac
+  if exists "$MARKER"; then
+    [[ "$(stat -c '%u:%g:%a' -- "$MARKER")" == 0:0:600 \
+      && "$(< "$MARKER")" == "$MARKER_CONTENT" ]] || die "托管标记无效"
+    MANAGED=1
+  elif [[ "$installed_hash" == "$LEGACY_UNIT_SHA" || -z "$installed_hash" ]] \
+    && [[ -f "$CONFIG_DIR/config.json" && -f "$CLIENT_NOTE" ]] \
+    && python3 - "$CONFIG_DIR/config.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as file:
+        inbounds = json.load(file)["inbounds"]
+    rule, = inbounds
+    sys.exit(not (rule.get("type") == "shadowsocks" and rule.get("tag") == "ss-in"
+                  and rule.get("method") == "2022-blake3-aes-128-gcm"
+                  and rule.get("network") == "tcp"))
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(1)
+PY
+  then
+    # The legacy uninstall left the original config and root-only note behind.
+    [[ "$(stat -c '%a' -- "$CONFIG_DIR/config.json")" == 640 \
+      && "$(stat -c '%u:%g:%a' -- "$CLIENT_NOTE")" == 0:0:600 ]] \
+      || die "旧节点文件权限异常"
+    MANAGED=1
+  else
+    for path in "$UNIT_PATH" "$PREFIX" "$CONFIG_DIR" "$STATE_DIR" "$CLIENT_NOTE" "$BACKUP_ROOT"; do
+      if exists "$path"; then die "发现没有托管标记的同名路径：$path"; fi
+    done
   fi
-  die "非交互环境必须显式传入 --confirm"
 }
 
-detect_arch() {
-  local m
-  m="$(uname -m)"
-  case "${m}" in
-    x86_64|amd64) printf 'amd64\n' ;;
-    aarch64|arm64) printf 'arm64\n' ;;
-    *) die "不支持的架构: ${m}（仅 amd64/arm64）" ;;
-  esac
+verify_account() {
+  local row group shadow login_hash uid_min gid_min
+  row="$(getent passwd "$SERVICE_USER")" || die "缺少本地节点账户"
+  group="$(getent group "$SERVICE_USER")" || die "缺少节点专用组"
+  # Match the local databases as well as NSS, and check reverse lookups.
+  grep -Fxq -- "$row" /etc/passwd && grep -Fxq -- "$group" /etc/group \
+    || die "拒绝非本地账户或组"
+  local name passwd home shell group_name group_id members
+  IFS=: read -r name passwd SERVICE_UID SERVICE_GID _ home shell <<< "$row"
+  IFS=: read -r group_name _ group_id members <<< "$group"
+  uid_min="$(awk '$1 == "UID_MIN" {n=$2} END {print n ? n : 1000}' /etc/login.defs)"
+  gid_min="$(awk '$1 == "GID_MIN" {n=$2} END {print n ? n : 1000}' /etc/login.defs)"
+  [[ "$name" == "$SERVICE_USER" && "$group_name" == "$SERVICE_USER" \
+    && "$SERVICE_UID" =~ ^[1-9][0-9]*$ && "$SERVICE_GID" =~ ^[1-9][0-9]*$ \
+    && "$SERVICE_UID" -lt "$uid_min" && "$SERVICE_GID" -lt "$gid_min" \
+    && "$SERVICE_GID" == "$group_id" && -z "$members" \
+    && "$home" == "$STATE_DIR" && ( "$shell" == /sbin/nologin || "$shell" == /usr/sbin/nologin ) \
+    && -x "$shell" && "$passwd" == x \
+    && "$(getent passwd "$SERVICE_UID")" == "$row" \
+    && "$(getent group "$SERVICE_GID")" == "$group" \
+    && "$(id -G -- "$SERVICE_USER")" == "$SERVICE_GID" ]] \
+    || die "节点用户或组属性不符合最小权限要求"
+  awk -F: -v uid="$SERVICE_UID" -v gid="$SERVICE_GID" -v name="$SERVICE_USER" \
+    '$3 == uid && $1 != name || $4 == gid && $1 != name {bad=1} END {exit bad}' /etc/passwd \
+    && awk -F: -v gid="$SERVICE_GID" -v name="$SERVICE_USER" \
+      '$3 == gid && $1 != name {bad=1} END {exit bad}' /etc/group \
+    || die "节点 UID 或 GID 已由其它账户共用"
+  shadow="$(getent shadow "$SERVICE_USER")" || die "无法核验节点账户锁定状态"
+  login_hash="${shadow#*:}"
+  case "${login_hash%%:*}" in '!'*|'*'*) ;; *) die "节点账户密码未锁定" ;; esac
+  check_dir "$STATE_DIR" "$SERVICE_UID"
+  if exists "$STATE_DIR"; then
+    [[ "$(stat -c '%g' -- "$STATE_DIR")" == "$SERVICE_GID" ]] || die "状态目录组不符"
+  fi
 }
 
-artifact_url() {
-  local arch="$1"
-  printf 'https://github.com/SagerNet/sing-box/releases/download/%s/sing-box-%s-linux-%s.tar.gz\n' \
-    "${TAG}" "${VERSION}" "${arch}"
+inspect_manager() {
+  local row property value fragment= dropins= load= active= enabled= rc=0
+  row="$(systemctl show "$UNIT_NAME" -p FragmentPath -p DropInPaths -p LoadState \
+    -p ActiveState -p UnitFileState 2>/dev/null)" || rc=$?
+  while IFS='=' read -r property value; do
+    case "$property" in
+      FragmentPath) fragment="$value" ;;
+      DropInPaths) dropins="$value" ;;
+      LoadState) load="$value" ;;
+      ActiveState) active="$value" ;;
+      UnitFileState) enabled="$value" ;;
+    esac
+  done <<< "$row"
+  [[ -z "$dropins" ]] || die "发现单元覆盖文件，拒绝修改"
+  if exists "$UNIT_PATH"; then
+    [[ "$rc" == 0 && "$fragment" == "$UNIT_PATH" && "$load" == loaded \
+      && ( "$active" == active || "$active" == inactive || "$active" == failed ) \
+      && ( "$enabled" == enabled || "$enabled" == disabled ) ]] || die "已安装单元状态不符合预期"
+  else
+    [[ -z "$fragment" && "$load" == not-found && "$active" == inactive && -z "$enabled" ]] \
+      || die "发现其它来源的同名 systemd 单元"
+  fi
+  MANAGER_ACTIVE="$active"
+  MANAGER_ENABLED="${enabled:-disabled}"
 }
 
-expected_sha() {
-  case "$1" in
-    amd64) printf '%s\n' "${AMD64_SHA256}" ;;
-    arm64) printf '%s\n' "${ARM64_SHA256}" ;;
-    *) die "无摘要: $1" ;;
-  esac
+# Lock the systemd directory inode without creating a lock file or following a
+# user-supplied path. All mutations by this entry point share the same lock.
+begin_mutation() {
+  [[ "$EUID" == 0 ]] || die "此操作需要 root"
+  [[ "$CONFIRM" == 1 ]] || die "变更须显式传入 --confirm"
+  require_tools awk chown chmod cp cut flock getent grep install mkdir mktemp mv python3 rm rmdir sha256sum stat systemctl
+  check_dir /etc/systemd 0
+  check_dir /etc/systemd/system 0
+  exec 9</etc/systemd/system
+  flock -n 9 || die "另一个节点变更正在运行"
+  inspect_paths
+  inspect_manager
 }
 
-expected_size() {
-  case "$1" in
-    amd64) printf '%s\n' "${AMD64_SIZE}" ;;
-    arm64) printf '%s\n' "${ARM64_SIZE}" ;;
-    *) die "无大小: $1" ;;
-  esac
+create_dir() {
+  local mode="$1" owner="$2" group="$3" path="$4"
+  if ! exists "$path"; then
+    # mkdir uses the already restrictive umask before assigning final access.
+    mkdir -- "$path"
+    CREATED_DIRS+=("$path")
+    chown "$owner:$group" -- "$path"
+    chmod "$mode" -- "$path"
+  fi
+}
+
+start_transaction() {
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  create_dir 0755 root root /var/backups
+  create_dir 0700 root root "$BACKUP_ROOT"
+  TX="$(mktemp -d "$BACKUP_ROOT/revision.XXXXXXXX")"
+  mkdir -- "$TX/previous" "$TX/stage"
+}
+
+snapshot() {
+  local path="$1" copy="$TX/previous/${1//\//_}"
+  if exists "$path"; then
+    cp -a -- "$path" "$copy"
+    SNAPSHOTS["$path"]="$copy"
+  else
+    SNAPSHOTS["$path"]=""
+  fi
+}
+
+atomic_copy() {
+  local source="$1" path="$2" mode="$3" owner="$4" group="$5"
+  ATOMIC_TMP="$(mktemp -- "${path%/*}/.sb-node.XXXXXXXX")" || return 1
+  install -m "$mode" -o "$owner" -g "$group" -- "$source" "$ATOMIC_TMP" || return 1
+  mv -fT -- "$ATOMIC_TMP" "$path" || return 1
+  ATOMIC_TMP=
+}
+
+replace_file() {
+  CHANGED+=("$2")
+  atomic_copy "$@" || die "无法写入节点文件"
+}
+
+remove_file() {
+  local path="$1"
+  if exists "$path"; then
+    CHANGED+=("$path")
+    rm -- "$path"
+  fi
+}
+
+rollback() {
+  local failed=0 path copy i
+  if (( SYSTEMD_TOUCHED )); then
+    if exists "$UNIT_PATH"; then systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || failed=1; fi
+    if [[ "$MANAGER_ENABLED" == disabled ]] && exists "$UNIT_PATH"; then
+      systemctl disable "$UNIT_NAME" >/dev/null 2>&1 || failed=1
+    fi
+  fi
+  for (( i=${#CHANGED[@]}-1; i>=0; i-- )); do
+    path="${CHANGED[i]}"
+    copy="${SNAPSHOTS[$path]}"
+    if [[ -n "$copy" ]]; then
+      if ATOMIC_TMP="$(mktemp -- "${path%/*}/.sb-node.XXXXXXXX")" \
+        && cp --preserve=all -- "$copy" "$ATOMIC_TMP" \
+        && mv -fT -- "$ATOMIC_TMP" "$path"; then
+        ATOMIC_TMP=
+      else
+        failed=1
+        if [[ -n "$ATOMIC_TMP" ]]; then rm -f -- "$ATOMIC_TMP" || failed=1; fi
+      fi
+    else
+      rm -f -- "$path" || failed=1
+    fi
+  done
+  if (( SYSTEMD_TOUCHED )); then
+    systemctl daemon-reload >/dev/null 2>&1 || failed=1
+    if [[ "$MANAGER_ENABLED" == enabled ]]; then
+      systemctl enable "$UNIT_NAME" >/dev/null 2>&1 || failed=1
+    fi
+    if [[ "$MANAGER_ACTIVE" == active ]]; then
+      systemctl start "$UNIT_NAME" >/dev/null 2>&1 && service_health quiet || failed=1
+    fi
+  fi
+  if (( ACCOUNT_CREATED )); then userdel -- "$SERVICE_USER" >/dev/null 2>&1 || failed=1; fi
+  return "$failed"
+}
+
+cleanup() {
+  local rc=$? i
+  trap - EXIT
+  trap '' HUP INT TERM
+  set +e
+  if [[ -n "$ATOMIC_TMP" ]]; then rm -f -- "$ATOMIC_TMP"; fi
+  if (( ! COMMITTED )); then
+    if ! rollback; then
+      KEEP_BACKUP=1
+      printf 'error: 回滚失败。请在 root 下检查恢复快照 %s\n' "$TX" >&2
+      rc=1
+    elif (( ${#CHANGED[@]} || SYSTEMD_TOUCHED )); then
+      info "变更失败，已回滚节点文件和服务状态"
+    fi
+  fi
+  if [[ -n "$TX" ]]; then
+    if (( KEEP_BACKUP )); then
+      rm -rf -- "$TX/stage" || rc=1
+    else
+      rm -rf -- "$TX" || rc=1
+    fi
+  fi
+  if (( ! COMMITTED )); then
+    for (( i=${#CREATED_DIRS[@]}-1; i>=0; i-- )); do
+      rmdir -- "${CREATED_DIRS[i]}" 2>/dev/null || true
+    done
+  fi
+  exit "$rc"
 }
 
 download_verified() {
-  local arch="$1" dest="$2" url sha size actual
-  url="$(artifact_url "${arch}")"
-  sha="$(expected_sha "${arch}")"
-  size="$(expected_size "${arch}")"
-  [[ "${url}" == https://github.com/SagerNet/sing-box/releases/download/v1.14.7/* ]] \
-    || die "拒绝非官方下载地址"
-  info "下载 ${url}"
-  curl -fL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 \
-    -o "${dest}" -- "${url}"
-  actual="$(stat -c '%s' "${dest}")"
-  [[ "${actual}" == "${size}" ]] || die "文件大小不符: 期望 ${size} 实际 ${actual}"
-  printf '%s  %s\n' "${sha}" "${dest}" | sha256sum -c -
+  local bundle="$TX/stage/asset.tar.gz"
+  info "下载 $ASSET_URL"
+  curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --tlsv1.2 --connect-timeout 15 --max-time 180 --retry 2 -o "$bundle" -- "$ASSET_URL"
+  [[ "$(stat -c '%s' -- "$bundle")" == "$ASSET_SIZE" && "$(file_sha "$bundle")" == "$ASSET_SHA" ]] \
+    || die "官方发布包大小或 SHA256 不符"
+  # Only extract exact regular-file members. Do not apply archive metadata.
+  python3 - "$bundle" "$ASSET" "$TX/stage" <<'PY' || die "官方发布包缺少完整的核心及配套库"
+import pathlib
+import shutil
+import sys
+import tarfile
+
+archive, prefix, dest = sys.argv[1:]
+with tarfile.open(archive, "r:gz") as tar:
+    for name in ("sing-box", "libcronet.so"):
+        matches = [item for item in tar.getmembers() if item.name == f"{prefix}/{name}"]
+        if len(matches) != 1 or not matches[0].isfile() or not matches[0].size:
+            sys.exit(1)
+        with tar.extractfile(matches[0]) as source, (pathlib.Path(dest) / name).open("xb") as target:
+            shutil.copyfileobj(source, target)
+PY
+  chmod 0755 "$TX/stage/sing-box"
+  rm -- "$bundle"
+  local version
+  version="$("$TX/stage/sing-box" version 2>/dev/null)" || die "官方核心无法运行"
+  [[ "${version%%$'\n'*}" == "sing-box version $VERSION" ]] || die "核心版本与发布锁不符"
+  info "官方发布包校验通过：$TAG / $ARCH"
 }
 
-assert_archive_safe() {
-  local tarfile="$1"
-  if tar -tzf "${tarfile}" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
-    die "压缩包内含不安全路径，已中止"
-  fi
-}
+stage_configuration() {
+  local stage="$TX/stage"
+  [[ -f "$HY2_CERT" && -f "$HY2_KEY" ]] || die "HY2 需要已签发的 PEM 证书链和私钥"
+  install -m 0600 -- "$HY2_CERT" "$stage/hy2.crt"
+  install -m 0600 -- "$HY2_KEY" "$stage/hy2.key"
+  openssl x509 -in "$stage/hy2.crt" -noout -pubkey >"$stage/cert.pub" 2>/dev/null \
+    && openssl pkey -in "$stage/hy2.key" -passin pass: -pubout >"$stage/key.pub" 2>/dev/null \
+    && cmp -s -- "$stage/cert.pub" "$stage/key.pub" \
+    && openssl verify -partial_chain -trusted "$stage/hy2.crt" -untrusted "$stage/hy2.crt" \
+      -verify_hostname "$HY2_NAME" -purpose sslserver "$stage/hy2.crt" >/dev/null 2>&1 \
+    || die "HY2 证书名称、有效期、用途或私钥不匹配"
+  python3 - "$stage" "$CONFIG_DIR" "$LISTEN" "$PORT" "$HY2_PORT" \
+    "$REALITY_TARGET" "$REALITY_TARGET_PORT" "$REALITY_NAME" "$HY2_NAME" <<'PY' \
+    || die "生成双协议配置失败"
+import json
+import pathlib
+import re
+import secrets
+import subprocess
+import sys
+import uuid
 
-write_config() {
-  local password="$1"
-  [[ "${password}" =~ ^[A-Za-z0-9+/]{22}==$ ]] || die "密钥格式异常，已中止"
-  SB_NODE_PASSWORD="${password}" SB_NODE_PORT="${PORT}" SB_NODE_LISTEN="${LISTEN}" \
-    python3 - <<'PY'
-import json, os
-from pathlib import Path
+stage_name, config_dir, listen, port, hy2_port, target, target_port, reality_name, hy2_name = sys.argv[1:]
+stage = pathlib.Path(stage_name)
+try:
+    result = subprocess.run([stage / "sing-box", "generate", "reality-keypair"],
+                            text=True, capture_output=True, check=True)
+    pair = dict(line.split(": ", 1) for line in result.stdout.splitlines())
+    private_key, public_key = (pair[key] for key in ("PrivateKey", "PublicKey"))
+    if not all(re.fullmatch(r"[A-Za-z0-9_-]{43}", key) for key in (private_key, public_key)):
+        sys.exit(1)
+except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+    sys.exit(1)
+
+user_id, short_id, hy2_password = str(uuid.uuid4()), secrets.token_hex(8), secrets.token_urlsafe(32)
 cfg = {
-    "log": {"level": "info", "timestamp": True},
-    "inbounds": [{
-        "type": "shadowsocks",
-        "tag": "ss-in",
-        "listen": os.environ["SB_NODE_LISTEN"],
-        "listen_port": int(os.environ["SB_NODE_PORT"]),
-        "network": "tcp",
-        "method": "2022-blake3-aes-128-gcm",
-        "password": os.environ["SB_NODE_PASSWORD"],
-        "multiplex": {"enabled": True},
-    }],
+    "log": {"disabled": True},
+    "inbounds": [
+        {
+            "type": "vless", "tag": "vless-reality", "listen": listen, "listen_port": int(port),
+            "users": [{"uuid": user_id, "flow": "xtls-rprx-vision"}],
+            "tls": {
+                "enabled": True, "server_name": reality_name,
+                "reality": {
+                    "enabled": True, "handshake": {"server": target, "server_port": int(target_port)},
+                    "private_key": private_key, "short_id": [short_id],
+                },
+            },
+        },
+        {
+            "type": "hysteria2", "tag": "hy2", "listen": listen, "listen_port": int(hy2_port),
+            "users": [{"name": "node", "password": hy2_password}],
+            "tls": {
+                "enabled": True, "server_name": hy2_name,
+                "certificate_path": f"{config_dir}/hy2.crt", "key_path": f"{config_dir}/hy2.key",
+            },
+        },
+    ],
     "outbounds": [{"type": "direct", "tag": "direct"}],
 }
-path = Path("/etc/sing-box-node/config.json")
-path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-os.chmod(path, 0o640)
+
+def write_json(name, content):
+    with (stage / name).open("x", encoding="utf-8") as file:
+        json.dump(content, file, indent=2)
+        file.write("\n")
+
+write_json("config.json", cfg)
+tls = cfg["inbounds"][1]["tls"]
+tls["certificate_path"], tls["key_path"] = str(stage / "hy2.crt"), str(stage / "hy2.key")
+write_json("check.json", cfg)
+write_json("client.json", {
+    "server": "填写节点公网地址",
+    "vless_reality": {"port": int(port), "server_name": reality_name, "uuid": user_id,
+                      "flow": "xtls-rprx-vision", "public_key": public_key, "short_id": short_id},
+    "hysteria2": {"port": int(hy2_port), "server_name": hy2_name, "password": hy2_password},
+})
 PY
-  unset SB_NODE_PASSWORD
-  chown "root:${SERVICE_USER}" "${CONFIG_DIR}/config.json"
+  "$stage/sing-box" check -c "$stage/check.json" >/dev/null 2>&1 || die "官方核心拒绝预检配置"
+  printf '%s\n' "$MARKER_CONTENT" >"$stage/marker"
+  printf '%s\n' "$TAG" >"$stage/VERSION"
 }
 
-install_unit() {
-  local bundled
-  bundled="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/systemd/sing-box-node.service"
-  if [[ -f "${bundled}" ]]; then
-    install -m 0644 "${bundled}" "${UNIT_PATH}"
-    return 0
-  fi
-  cat >"${UNIT_PATH}" <<'EOF'
-[Unit]
-Description=sing-box private node (pinned official binary)
-Documentation=https://sing-box.sagernet.org
-After=network-online.target
-Wants=network-online.target
+# Read only safe connection metadata; the same parser drives the health check.
+inbound_endpoints() {
+  python3 - "$CONFIG_DIR/config.json" <<'PY'
+import ipaddress
+import json
+import sys
 
-[Service]
-Type=simple
-User=sing-box-node
-Group=sing-box-node
-WorkingDirectory=/var/lib/sing-box-node
-StateDirectory=sing-box-node
-UMask=0077
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictSUIDSGID=true
-RestrictRealtime=true
-LockPersonality=true
-SystemCallArchitectures=native
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-CapabilityBoundingSet=
-AmbientCapabilities=
-ReadWritePaths=/var/lib/sing-box-node
-ReadOnlyPaths=/etc/sing-box-node /opt/sing-box-node
-ExecStartPre=/opt/sing-box-node/bin/sing-box check -c /etc/sing-box-node/config.json
-ExecStart=/opt/sing-box-node/bin/sing-box -D /var/lib/sing-box-node -c /etc/sing-box-node/config.json run
-Restart=on-failure
-RestartSec=5s
-TimeoutStartSec=20s
-TimeoutStopSec=20s
-LimitNOFILE=1048576
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=sing-box-node
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  chmod 0644 "${UNIT_PATH}"
+try:
+    with open(sys.argv[1], encoding="utf-8") as file:
+        config = json.load(file)
+    labels = {"vless": "tcp", "hysteria2": "udp", "shadowsocks": "tcp"}
+    endpoints = []
+    for inbound in config["inbounds"]:
+        kind = inbound["type"]
+        addr = ipaddress.ip_address(inbound["listen"])
+        port = inbound["listen_port"]
+        if type(port) is not int or not 1024 <= port <= 65535 or "%" in str(addr):
+            sys.exit(1)
+        endpoints.append((kind, labels[kind], addr, port))
+    if [row[0] for row in endpoints] not in (["vless", "hysteria2"], ["shadowsocks"]):
+        sys.exit(1)
+    for endpoint in endpoints:
+        print(*endpoint)
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(1)
+PY
 }
 
-write_client_note() {
-  local password="$1"
-  umask 077
-  cat >"${CLIENT_NOTE}" <<EOF
-sing-box 节点连接参数（仅 root 可读）
-协议: shadowsocks
-加密: 2022-blake3-aes-128-gcm
-地址: 填这台 VPS 的公网 IP
-端口: ${PORT}
-密码: ${password}
-传输: tcp
-multiplex: 开启
-版本: ${TAG}
-生成时间(UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)
-
-脚本没有修改防火墙，也没有修改 SSH。
-请只在云安全组/系统防火墙放行 TCP ${PORT}。不要动 22 端口。
-EOF
-  chmod 0600 "${CLIENT_NOTE}"
+service_health() {
+  local display="${1:-normal}" pid stable=0 last= endpoints proto addr port sockets endpoint i
+  endpoints="$(inbound_endpoints 2>/dev/null)" || return 1
+  for (( i=0; i<10; i++ )); do
+    pid="$(systemctl show "$UNIT_NAME" -p MainPID --value 2>/dev/null)" || return 1
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && systemctl is-active --quiet "$UNIT_NAME"; then
+      while read -r _ proto addr port; do
+        if [[ "$proto" == tcp ]]; then sockets="$(ss -H -ltnp)" || return 1
+        else sockets="$(ss -H -lunp)" || return 1; fi
+        if [[ "$addr" == *:* ]]; then endpoint="[$addr]:$port"; else endpoint="$addr:$port"; fi
+        if ! awk -v endpoint="$endpoint" -v wildcard="*:$port" -v addr="$addr" -v pid="$pid" \
+          '($4 == endpoint || ($4 == wildcard && addr == "::")) && $0 ~ ("pid=" pid ",") {yes=1}
+           END {exit !yes}' <<< "$sockets"; then
+          pid=
+          break
+        fi
+      done <<< "$endpoints"
+    else
+      pid=
+    fi
+    if [[ -n "$pid" && "$pid" == "$last" ]]; then
+      stable=$((stable + 1))
+      if (( stable == 3 )); then
+        [[ "$display" == quiet ]] || info "$UNIT_NAME active，已核对配置中的监听端口"
+        return 0
+      fi
+    else
+      stable=0
+    fi
+    last="$pid"
+    sleep 1
+  done
+  return 1
 }
 
-backup_existing() {
-  local ts dest
-  ts="$(date -u +%Y%m%dT%H%M%SZ)"
-  dest="${BACKUP_ROOT}/${ts}"
-  install -d -m 0700 "${BACKUP_ROOT}" "${dest}"
-  if [[ -f "${CONFIG_DIR}/config.json" ]]; then
-    cp -a "${CONFIG_DIR}/config.json" "${dest}/config.json"
-  fi
-  if [[ -f "${CLIENT_NOTE}" ]]; then
-    cp -a "${CLIENT_NOTE}" "${dest}/sing-box-node.txt"
-  fi
-  chmod 0700 "${dest}"
-  info "已备份旧配置到 ${dest}"
+show_metadata() {
+  local endpoints
+  endpoints="$(inbound_endpoints 2>/dev/null)" || die "没有可读取的节点配置"
+  printf '%s\n' "$endpoints"
+  if [[ -f "$CLIENT_NOTE" ]]; then info "连接凭据受 root 文件权限保护：$CLIENT_NOTE"; fi
 }
 
 cmd_status() {
-  if [[ ! -f "${UNIT_PATH}" ]]; then
-    info "未安装 ${UNIT_NAME}"
-    exit 0
-  fi
-  systemctl status "${UNIT_NAME}" --no-pager || true
-  if [[ -r "${CONFIG_DIR}/config.json" ]]; then
-    python3 - <<'PY'
-import json
-from pathlib import Path
-cfg = json.loads(Path("/etc/sing-box-node/config.json").read_text(encoding="utf-8"))
-inbound = cfg["inbounds"][0]
-print("listen=%s port=%s method=%s" % (inbound.get("listen"), inbound.get("listen_port"), inbound.get("method")))
-PY
-  fi
-}
-
-cmd_show() {
-  require_root
-  [[ -f "${CLIENT_NOTE}" ]] || die "没有 ${CLIENT_NOTE}。若配置还在，请用 --force 重新生成（会换新密钥）。"
-  cat "${CLIENT_NOTE}"
-}
-
-cmd_uninstall() {
-  require_root
-  confirm_or_refuse
-  systemctl stop "${UNIT_NAME}" 2>/dev/null || true
-  systemctl disable "${UNIT_NAME}" 2>/dev/null || true
-  rm -f "${UNIT_PATH}"
-  systemctl daemon-reload
-  rm -rf "${PREFIX}"
-  if [[ "${PURGE}" -eq 1 ]]; then
-    rm -rf "${CONFIG_DIR}" "${STATE_DIR}"
-    rm -f "${CLIENT_NOTE}"
-    if id "${SERVICE_USER}" >/dev/null 2>&1; then
-      userdel "${SERVICE_USER}" 2>/dev/null || true
-    fi
-    info "已卸载并删除配置与密钥文件"
-  else
-    info "已停止服务并删除程序。配置仍留在 ${CONFIG_DIR}（未删除密钥）。"
-  fi
-  info "SSH 和防火墙未改动"
-}
-
-cmd_dry_run() {
-  local arch
-  arch="$(detect_arch)"
-  cat <<EOF
-dry-run（不会下载、不会安装、不会启动）
-版本: ${TAG}
-架构: ${arch}
-下载: $(artifact_url "${arch}")
-可信 SHA256: $(expected_sha "${arch}")
-安装到: ${PREFIX}/bin/sing-box
-用户: ${SERVICE_USER}（nologin）
-监听: ${LISTEN}:${PORT}  协议 shadowsocks 2022 / tcp
-配置: ${CONFIG_DIR}/config.json  权限 0640 root:${SERVICE_USER}
-服务: ${UNIT_NAME}  非 root，无 capability
-密钥文件: ${CLIENT_NOTE}  权限 0600
-防火墙: 不修改
-SSH: 不修改
-EOF
+  [[ "$EUID" == 0 ]] || die "状态检查需要 root 核对监听进程"
+  require_tools systemctl ss python3
+  [[ -f "$UNIT_PATH" ]] || die "未安装 $UNIT_NAME"
+  inspect_paths
+  inspect_manager
+  show_metadata
+  service_health || die "$UNIT_NAME 未通过进程和端口健康检查（systemd: $MANAGER_ACTIVE）"
 }
 
 install_node() {
-  local arch tarball bin_rel password nologin
-  require_root
-  require_tools
-  confirm_or_refuse
-  valid_port "${PORT}" || die "端口必须是 1024-65535，且不能是 22 或 53"
-  valid_listen "${LISTEN}" || die "listen 只接受 0.0.0.0、:: 或 IPv4 地址"
-  arch="$(detect_arch)"
-
-  if [[ -f "${CONFIG_DIR}/config.json" && "${FORCE}" -ne 1 ]]; then
-    die "已有配置 ${CONFIG_DIR}/config.json。要换新密钥请加 --force（会先备份）。"
+  local bundled stage path nologin
+  require_tools cmp curl id openssl ss useradd userdel
+  [[ -n "$REALITY_TARGET" && -n "$REALITY_NAME" && -n "$HY2_NAME" && -n "$HY2_CERT" && -n "$HY2_KEY" ]] \
+    || die "须提供自有 REALITY TLS 目标、SNI 和 HY2 域名、证书、私钥"
+  bundled="$(dirname -- "${BASH_SOURCE[0]}")/systemd/$UNIT_NAME"
+  [[ -f "$bundled" && ! -L "$bundled" && "$(file_sha "$bundled")" == "$UNIT_SHA" ]] \
+    || die "配套 systemd 单元缺失或 SHA256 不符，请使用完整审计分支"
+  if exists "$CONFIG_DIR/config.json"; then
+    (( FORCE )) || die "已有节点配置；换钥或迁移须显式传入 --force"
   fi
-  if [[ -f "${CONFIG_DIR}/config.json" && "${FORCE}" -eq 1 ]]; then
-    backup_existing
+  if getent passwd "$SERVICE_USER" >/dev/null; then
+    (( MANAGED )) || die "发现未由脚本托管的同名用户"
+    verify_account
+  elif getent group "$SERVICE_USER" >/dev/null || exists "$STATE_DIR" \
+    || exists "$CONFIG_DIR/config.json" || exists "$UNIT_PATH"; then
+    die "节点账户或关联路径冲突"
   fi
 
-  tmp="$(mktemp -d /tmp/sb-node.XXXXXX)"
-  chmod 700 "${tmp}"
-  # Path is fixed here on purpose: EXIT runs after this function's locals are gone.
-  # shellcheck disable=SC2064
-  trap "rm -rf -- ${tmp}" EXIT
+  start_transaction
+  stage="$TX/stage"
+  download_verified
+  stage_configuration
+  install -m 0644 -- "$bundled" "$stage/$UNIT_NAME"
+  [[ "$(file_sha "$stage/$UNIT_NAME")" == "$UNIT_SHA" ]] || die "配套单元在读取时发生变化"
+  for path in "$PREFIX/bin/sing-box" "$PREFIX/bin/libcronet.so" "$PREFIX/VERSION" \
+    "$CONFIG_DIR/config.json" "$CONFIG_DIR/hy2.crt" "$CONFIG_DIR/hy2.key" \
+    "$UNIT_PATH" "$CLIENT_NOTE" "$MARKER"; do snapshot "$path"; done
 
-  tarball="${tmp}/sing-box.tar.gz"
-  download_verified "${arch}" "${tarball}"
-  assert_archive_safe "${tarball}"
-  mkdir -p "${tmp}/extract"
-  tar -xzf "${tarball}" -C "${tmp}/extract"
-  bin_rel="sing-box-${VERSION}-linux-${arch}/sing-box"
-  [[ -f "${tmp}/extract/${bin_rel}" && ! -L "${tmp}/extract/${bin_rel}" ]] \
-    || die "压缩包内没有预期的 sing-box 程序"
+  if [[ -z "$SERVICE_UID" ]]; then
+    nologin=/usr/sbin/nologin
+    if [[ ! -x "$nologin" ]]; then nologin=/sbin/nologin; fi
+    [[ -x "$nologin" ]] || die "缺少 nologin"
+    useradd --system --user-group --no-create-home --home-dir "$STATE_DIR" \
+      --shell "$nologin" -- "$SERVICE_USER" || die "无法创建节点服务账户"
+    ACCOUNT_CREATED=1
+    verify_account
+  fi
+  if exists "$UNIT_PATH"; then
+    SYSTEMD_TOUCHED=1
+    systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || die "无法停止旧节点"
+  fi
+  create_dir 0755 root root "$PREFIX"
+  create_dir 0755 root root "$PREFIX/bin"
+  create_dir 0750 root "$SERVICE_GID" "$CONFIG_DIR"
+  create_dir 0750 "$SERVICE_UID" "$SERVICE_GID" "$STATE_DIR"
+  [[ "$(stat -c '%u:%g:%a' -- "$CONFIG_DIR")" == "0:$SERVICE_GID:750" ]] \
+    || die "配置目录属主、属组或权限异常"
+  replace_file "$stage/sing-box" "$PREFIX/bin/sing-box" 0755 root root
+  replace_file "$stage/libcronet.so" "$PREFIX/bin/libcronet.so" 0644 root root
+  replace_file "$stage/VERSION" "$PREFIX/VERSION" 0644 root root
+  replace_file "$stage/hy2.crt" "$CONFIG_DIR/hy2.crt" 0640 root "$SERVICE_GID"
+  replace_file "$stage/hy2.key" "$CONFIG_DIR/hy2.key" 0640 root "$SERVICE_GID"
+  replace_file "$stage/config.json" "$CONFIG_DIR/config.json" 0640 root "$SERVICE_GID"
+  replace_file "$stage/client.json" "$CLIENT_NOTE" 0600 root root
+  replace_file "$stage/marker" "$MARKER" 0600 root root
+  replace_file "$stage/$UNIT_NAME" "$UNIT_PATH" 0644 root root
+  SYSTEMD_TOUCHED=1
+  systemctl daemon-reload && systemctl enable "$UNIT_NAME" >/dev/null 2>&1 \
+    && systemctl start "$UNIT_NAME" >/dev/null 2>&1 || die "systemd 无法启用或启动节点"
+  service_health || die "节点未通过进程和端口健康检查"
+  if [[ -n "${SNAPSHOTS[$CONFIG_DIR/config.json]}" ]]; then
+    KEEP_BACKUP=1
+    info "上次安装快照：$TX/previous（仅 root）"
+  fi
+  COMMITTED=1
+  info "连接凭据已写入 $CLIENT_NOTE（0600）"
+}
 
-  if ! id "${SERVICE_USER}" >/dev/null 2>&1; then
-    if [[ -x /usr/sbin/nologin ]]; then
-      nologin="/usr/sbin/nologin"
-    elif [[ -x /sbin/nologin ]]; then
-      nologin="/sbin/nologin"
-    else
-      die "找不到 nologin，拒绝创建可登录用户"
+cmd_uninstall() {
+  local path
+  local -a paths=("$UNIT_PATH" "$PREFIX/bin/sing-box" "$PREFIX/bin/libcronet.so" "$PREFIX/VERSION")
+  if (( ! MANAGED )); then info "没有托管的节点"; return 0; fi
+  verify_account
+  if (( PURGE )); then
+    paths+=("$CONFIG_DIR/config.json" "$CONFIG_DIR/hy2.crt" "$CONFIG_DIR/hy2.key" "$CLIENT_NOTE")
+  fi
+  start_transaction
+  for path in "${paths[@]}"; do snapshot "$path"; done
+  if exists "$UNIT_PATH"; then
+    SYSTEMD_TOUCHED=1
+    systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || die "服务停止失败"
+    if [[ "$MANAGER_ENABLED" == enabled ]]; then
+      systemctl disable "$UNIT_NAME" >/dev/null 2>&1 || die "服务禁用失败"
     fi
-    useradd --system --user-group --home "${STATE_DIR}" --shell "${nologin}" "${SERVICE_USER}"
+    [[ "$(systemctl show "$UNIT_NAME" -p ActiveState --value)" == inactive ]] || die "服务仍未停止"
   fi
-  install -d -m 0755 -o root -g root "${PREFIX}/bin"
-  install -d -m 0750 -o root -g "${SERVICE_USER}" "${CONFIG_DIR}"
-  install -d -m 0750 -o "${SERVICE_USER}" -g "${SERVICE_USER}" "${STATE_DIR}"
-  install -m 0755 -o root -g root "${tmp}/extract/${bin_rel}" "${PREFIX}/bin/sing-box"
-  printf '%s\n' "${TAG}" >"${PREFIX}/VERSION"
-  chmod 0644 "${PREFIX}/VERSION"
-
-  password="$(python3 -c 'import os,base64; print(base64.b64encode(os.urandom(16)).decode())')"
-  write_config "${password}"
-  install_unit
-
-  "${PREFIX}/bin/sing-box" check -c "${CONFIG_DIR}/config.json"
-  systemctl daemon-reload
-  systemctl enable --now "${UNIT_NAME}"
-  if ! systemctl is-active --quiet "${UNIT_NAME}"; then
-    journalctl -u "${UNIT_NAME}" -n 40 --no-pager || true
-    die "服务没有保持运行。防火墙和 SSH 未改动。"
+  if ! exists "$MARKER"; then
+    # Preserve the ownership record across legacy uninstall and later purge.
+    printf '%s\n' "$MARKER_CONTENT" >"$TX/stage/marker"
+    snapshot "$MARKER"
+    replace_file "$TX/stage/marker" "$MARKER" 0600 root root
   fi
-
-  write_client_note "${password}"
-  unset password
-  info ""
-  info "安装完成。服务 ${UNIT_NAME} 正在运行。"
-  info "连接参数在 ${CLIENT_NOTE}（权限 600，仅 root）。"
-  info "本脚本没有修改防火墙，也没有修改 SSH。"
-  info "请在云安全组放行 TCP ${PORT}，不要改 22 端口。"
-  info ""
-  cat "${CLIENT_NOTE}"
+  for path in "${paths[@]}"; do remove_file "$path"; done
+  if (( SYSTEMD_TOUCHED )); then systemctl daemon-reload || die "无法重新加载 systemd"; fi
+  COMMITTED=1
+  for path in "$PREFIX/bin" "$PREFIX"; do
+    if [[ -d "$path" ]]; then rmdir -- "$path" 2>/dev/null || info "保留非空目录：$path"; fi
+  done
+  if (( PURGE )); then
+    if [[ -d "$STATE_DIR" ]]; then rmdir -- "$STATE_DIR" 2>/dev/null || info "保留非空状态目录：$STATE_DIR"; fi
+    info "已移除当前配置和凭据。托管标记、专用账户及历史备份保留。"
+  else
+    info "已卸载程序和单元，当前配置与凭据保留。"
+  fi
 }
 
 main() {
   parse_args "$@"
-  if [[ "${DO_STATUS}" -eq 1 ]]; then
-    cmd_status
-    exit 0
+  case "$ACTION" in
+    show) require_tools python3; show_metadata; return ;;
+    status) cmd_status; return ;;
+    install)
+      require_tools python3
+      validate_inputs
+      select_asset ;;
+  esac
+  if (( DRY_RUN )); then
+    if [[ "$ACTION" == uninstall ]]; then
+      info "dry-run：卸载 $UNIT_NAME，purge=$PURGE"
+    else
+      info "dry-run：$TAG / $ARCH"
+      info "$ASSET_URL"
+      info "SHA256 $ASSET_SHA"
+      info "VLESS + REALITY $LISTEN $PORT/tcp"
+      info "Hysteria2 $LISTEN $HY2_PORT/udp"
+    fi
+    return
   fi
-  if [[ "${DO_SHOW}" -eq 1 ]]; then
-    cmd_show
-    exit 0
-  fi
-  if [[ "${DRY_RUN}" -eq 1 ]]; then
-    valid_port "${PORT}" || die "端口不合法"
-    valid_listen "${LISTEN}" || die "listen 不合法"
-    cmd_dry_run
-    exit 0
-  fi
-  if [[ "${DO_UNINSTALL}" -eq 1 ]]; then
-    cmd_uninstall
-    exit 0
-  fi
-  install_node
+  begin_mutation
+  if [[ "$ACTION" == uninstall ]]; then cmd_uninstall; else install_node; fi
 }
 
 main "$@"

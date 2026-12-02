@@ -5,18 +5,23 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=exec
 User=sing-box-node
 Group=sing-box-node
 WorkingDirectory=/var/lib/sing-box-node
 StateDirectory=sing-box-node
+StateDirectoryMode=0750
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
+RestrictNamespaces=true
 RestrictSUIDSGID=true
 RestrictRealtime=true
 LockPersonality=true
@@ -33,8 +38,8 @@ RestartSec=5s
 TimeoutStartSec=20s
 TimeoutStopSec=20s
 LimitNOFILE=1048576
-StandardOutput=journal
-StandardError=journal
+StandardOutput=null
+StandardError=null
 SyslogIdentifier=sing-box-node
 
 [Install]
