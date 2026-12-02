@@ -198,12 +198,10 @@ paths = {
 for name in ("config.json", "hy2.crt", "hy2.key"):
     paths[f"{config_dir}/{name}"] = (0, group_id, 0o640)
 
-# Reject extended access and default ACLs before trusting modes or inherited
-# permissions. No ACL utilities or additional packages are needed.
-parents = ["/opt", "/etc", "/var", "/var/lib", "/var/backups",
-           "/etc/systemd", "/etc/systemd/system", prefix, f"{prefix}/bin"]
+# Shared parent directories are already checked for effective write access by
+# check_dir. Enforce confidentiality ACLs on the sensitive paths themselves.
 try:
-    for path in [*parents, *paths]:
+    for path in paths:
         if not os.path.lexists(path):
             continue
         attrs = os.lstat(path)
