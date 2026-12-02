@@ -55,6 +55,7 @@ reject() {
 printf 'runner arch=%s kernel=%s\n' "$(uname -m)" "$(uname -r)"
 systemd --version | head -n 1
 openssl version
+stat -c 'fixture parent %n mode=%a uid=%u' /opt /etc /var /var/lib /var/backups /etc/systemd /etc/systemd/system /root
 
 step="dry-run and argument guards"
 bash ./sb-node.sh --dry-run >"$tmp/dry-a"
