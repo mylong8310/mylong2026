@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# sb-min — 专属最小安全管理入口（Sing-box audit package V2.0）
+#
+# 设计目标：修复第三方一键脚本中的常见高风险写法，而不是复用它们。
+# 默认处于审计门禁：可 doctor/download/plan；install/start 需显式确认。
+#
+# shellcheck shell=bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./lib/common.sh
+source "${SCRIPT_DIR}/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+sb-min — 你的专属 sing-box 最小安全管理入口
+
+用法:
+  sb-min <命令> [参数]
+
+只读 / 安全检查（审计阶段可用）:
+  help                 显示帮助
+  doctor               检查本机工具、锁文件、门禁状态
+  show-lock            显示 VERSION.lock 钉扎信息
+  download [--dry-run] 下载官方包并校验可信 SHA256
+  plan-firewall --port N [--proto udp|tcp|both]
+                       只打印防火墙影响与恢复方式（默认不改规则）
+  diff-ref             打印「参照风险 → 本脚本对策」摘要
+
+需要你确认后的变更命令（默认拒绝）:
+  install [--dry-run]  安装钉扎二进制 + systemd 单元（不自动 start）
+  backup [--dry-run]   备份版本/配置/服务状态/防火墙清单
+  rollback --bundle P  从备份回滚（不自动套用防火墙）
+  uninstall [--purge-config]
+  enable|disable|start|stop|restart|status
+                       仅操作 sing-box-min.service
+
+打开门禁（仅当你确认审计材料后）:
+  export SB_AUDIT_PHASE=0
+  export SB_MIN_CONFIRM=USER_CONFIRMED_NEXT_PHASE
+
+不会做的事:
+  - 不执行 233boy/missuo/官方 curl|sh 安装逻辑
+  - 不自动追 latest / 不跑远程更新脚本
+  - 不静默改防火墙、SSH、DNS、OpenClash、PVE、AWS、MCP
+  - 不内置默认业务口令，不回显密钥
+EOF
+}
+
+cmd_doctor() {
+  load_version_lock
+  info "repo: ${REPO_ROOT}"
+  info "pinned: ${SING_BOX_TAG} (${SING_BOX_CHANNEL:-stable})"
+  info "audit_phase: ${SB_AUDIT_PHASE:-1} (1=拒绝变更)"
+  if [[ "${SB_MIN_CONFIRM:-}" == "${GATE_PHRASE}" ]]; then
+    info "confirm_gate: OPEN"
+  else
+    info "confirm_gate: CLOSED"
+  fi
+  local c
+  for c in bash curl sha256sum tar systemctl; do
+    if command -v "${c}" >/dev/null 2>&1; then
+      info "tool ok: ${c}"
+    else
+      info "tool missing: ${c}"
+    fi
+  done
+  if command -v shellcheck >/dev/null 2>&1; then
+    info "tool ok: shellcheck"
+  else
+    info "tool missing: shellcheck (optional for local re-scan)"
+  fi
+  [[ -f "${REPO_ROOT}/systemd/sing-box-min.service" ]] || die "missing hardened unit file"
+  [[ -f "${REPO_ROOT}/config/config.example.json" ]] || die "missing example config"
+  info "doctor: OK"
+}
+
+cmd_show_lock() {
+  load_version_lock
+  cat <<EOF
+SING_BOX_TAG=${SING_BOX_TAG}
+SING_BOX_VERSION=${SING_BOX_VERSION}
+RELEASE_URL=${SING_BOX_RELEASE_URL}
+ARTIFACT_LINUX_AMD64=${ARTIFACT_LINUX_AMD64}
+ARTIFACT_LINUX_AMD64_SHA256=${ARTIFACT_LINUX_AMD64_SHA256}
+ARTIFACT_LINUX_ARM64=${ARTIFACT_LINUX_ARM64}
+ARTIFACT_LINUX_ARM64_SHA256=${ARTIFACT_LINUX_ARM64_SHA256}
+AUTO_UPDATE=${AUTO_UPDATE:-false}
+REMOTE_UPDATE_SCRIPT=${REMOTE_UPDATE_SCRIPT:-forbidden}
+EOF
+}
+
+cmd_diff_ref() {
+  cat <<'EOF'
+参照风险 → 专属脚本对策
+----------------------
+1. curl|bash / 远程直执
+   → 只运行本仓库 sb-min；下载仅官方 Releases URL
+2. --no-check-certificate
+   → curl --proto '=https' --tlsv1.2（不关证书校验）
+3. 不校验 SHA256 / 自算哈希冒充可信
+   → 与 VERSION.lock 中 GitHub Releases digest 强制比对
+4. 自动追 latest / 远程更新脚本
+   → 钉扎版本；AUTO_UPDATE=false；禁止远程更新脚本
+5. mktemp -u TOCTOU
+   → mktemp -d + chmod 700
+6. systemd User=root
+   → User=sing-box-min + 官方必要 capabilities + 额外沙箱
+7. 默认口令并 echo 密码
+   → 不生成默认业务口令；示例仅 127.0.0.1 入站
+8. 静默改防火墙
+   → plan-firewall 默认只打印；--apply 仍受门禁
+9. 安装即 enable/start
+   → install 不启动；需显式 start/enable
+10. 改 .bashrc / 乱装依赖
+   → 不改 shell rc；不静默 apt/yum
+
+证据与等级见: docs/WHAT_WAS_DONE.md , evidence/findings.md
+EOF
+}
+
+run_service() {
+  local action="$1"
+  assert_gate_open "service-${action}"
+  require_cmd systemctl
+  case "${action}" in
+    status)
+      systemctl status sing-box-min.service --no-pager || true
+      ;;
+    enable | disable | start | stop | restart)
+      [[ "$(id -u)" -eq 0 ]] || die "${action} requires root after gate open"
+      systemctl "${action}" sing-box-min.service
+      ;;
+    *)
+      die "unknown service action: ${action}"
+      ;;
+  esac
+}
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+  case "${cmd}" in
+    -h | --help | help)
+      usage
+      ;;
+    doctor)
+      cmd_doctor
+      ;;
+    show-lock)
+      cmd_show_lock
+      ;;
+    diff-ref)
+      cmd_diff_ref
+      ;;
+    download)
+      exec "${SCRIPT_DIR}/download.sh" "$@"
+      ;;
+    plan-firewall)
+      exec "${SCRIPT_DIR}/firewall-plan.sh" "$@"
+      ;;
+    install)
+      exec "${SCRIPT_DIR}/install.sh" "$@"
+      ;;
+    backup)
+      exec "${SCRIPT_DIR}/backup.sh" "$@"
+      ;;
+    rollback)
+      exec "${SCRIPT_DIR}/rollback.sh" "$@"
+      ;;
+    uninstall)
+      exec "${SCRIPT_DIR}/uninstall.sh" "$@"
+      ;;
+    enable | disable | start | stop | restart | status)
+      run_service "${cmd}" "$@"
+      ;;
+    *)
+      die "unknown command: ${cmd} (try: sb-min help)"
+      ;;
+  esac
+}
+
+main "$@"

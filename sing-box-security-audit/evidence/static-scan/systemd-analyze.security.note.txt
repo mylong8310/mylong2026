@@ -1,0 +1,5 @@
+systemd-analyze security needs a loaded/running unit context.
+Audit phase policy forbids starting sing-box.
+Manual directive review is in docs/AUDIT_REPORT.md and evidence/findings.md.
+After approved install (next phase), run:
+  systemd-analyze security sing-box-min.service

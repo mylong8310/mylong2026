@@ -1,0 +1,133 @@
+# sb-node.sh behavior tests
+# ran_at_utc 2026-12-02T09:09:20Z
+# constraint: no install, no service start, no host mutation, no secrets printed
+
+===== 1. dry-run twice =====
+--- dry-run output ---
+dry-run（不会下载、不会安装、不会启动）
+版本: v1.14.7
+架构: amd64
+下载: https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-linux-amd64.tar.gz
+可信 SHA256: f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a
+安装到: /opt/sing-box-node/bin/sing-box
+用户: sing-box-node（nologin）
+监听: 0.0.0.0:8443  协议 shadowsocks 2022 / tcp
+配置: /etc/sing-box-node/config.json  权限 0640 root:sing-box-node
+服务: sing-box-node.service  非 root，无 capability
+密钥文件: /root/sing-box-node.txt  权限 0600
+防火墙: 不修改
+SSH: 不修改
+--- end ---
+PASS dry-run repeated: identical output, exit 0
+===== 2. abnormal exits on host (non-root) =====
+no-args-noninteractive rc=1 stderr=error: 安装/卸载需要 root：sudo ./sb-node.sh --confirm
+PASS no-args-noninteractive refused rc=1
+confirm-without-root rc=1 stderr=error: 安装/卸载需要 root：sudo ./sb-node.sh --confirm
+PASS confirm-without-root refused rc=1
+dry-run-port-22 rc=1 stderr=error: 端口不合法
+PASS dry-run-port-22 refused rc=1
+dry-run-port-80 rc=1 stderr=error: 端口不合法
+PASS dry-run-port-80 refused rc=1
+dry-run-port-0 rc=1 stderr=error: 端口不合法
+PASS dry-run-port-0 refused rc=1
+dry-run-bad-listen rc=1 stderr=error: listen 不合法
+PASS dry-run-bad-listen refused rc=1
+unknown-arg rc=1 stderr=error: 未知参数: --explode（用 --help）
+PASS unknown-arg refused rc=1
+uninstall-no-confirm rc=1 stderr=error: 安装/卸载需要 root：sudo ./sb-node.sh --confirm
+PASS uninstall-no-confirm refused rc=1
+uninstall-confirm-without-root rc=1 stderr=error: 安装/卸载需要 root：sudo ./sb-node.sh --confirm
+PASS uninstall-confirm-without-root refused rc=1
+uninstall-purge-confirm-without-root rc=1 stderr=error: 安装/卸载需要 root：sudo ./sb-node.sh --confirm
+PASS uninstall-purge-confirm-without-root refused rc=1
+show-without-root rc=1 stderr=error: 安装/卸载需要 root：sudo ./sb-node.sh --confirm
+PASS show-without-root refused rc=1
+===== 3. status when not installed =====
+status rc=0 output=未安装 sing-box-node.service
+PASS status reports not installed and prints no secret
+===== 4. namespace: repeat install guard =====
+ns_uid 0
+repeat1 rc=1 msg=error: 已有配置 /etc/sing-box-node/config.json。要换新密钥请加 --force（会先备份）。
+repeat2 rc=1 msg=error: 已有配置 /etc/sing-box-node/config.json。要换新密钥请加 --force（会先备份）。
+config_unchanged True
+contains_password_field False
+opt_exists no
+unit_exists no
+PASS repeat execution refused before download/install; placeholder config unchanged
+===== 5. namespace: noninteractive confirm refusal =====
+ns_uid 0
+rc=1 msg=error: 非交互环境必须显式传入 --confirm
+etc_node no
+PASS root noninteractive without --confirm exits before any install
+===== 6. namespace: uninstall and purge, systemctl blocked =====
+uninstall1 rc=0 msg=已停止服务并删除程序。配置仍留在 /etc/sing-box-node（未删除密钥）。
+SSH 和防火墙未改动
+uninstall2 rc=0 msg=已停止服务并删除程序。配置仍留在 /etc/sing-box-node（未删除密钥）。
+SSH 和防火墙未改动
+purge rc=0 msg=已卸载并删除配置与密钥文件
+SSH 和防火墙未改动
+unit gone
+prefix gone
+config_after_uninstall gone
+note gone
+state gone
+--- systemctl calls ---
+stop sing-box-node.service
+disable sing-box-node.service
+daemon-reload
+stop sing-box-node.service
+disable sing-box-node.service
+daemon-reload
+stop sing-box-node.service
+disable sing-box-node.service
+daemon-reload
+PASS uninstall is repeatable; purge removes config and note; systemctl was the fake binary
+===== 7. namespace: useradd failure does not keep installing =====
+rc=2
+下载 https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-linux-amd64.tar.gz
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100 30.5M  100 30.5M    0     0   105M      0 --:--:-- --:--:-- --:--:--  105M
+/tmp/sb-node.BRyEyw/sing-box.tar.gz: OK
+tar: sing-box-1.14.7-linux-amd64/sing-box: Cannot change ownership to uid 1001, gid 1001: Invalid argument
+tar: sing-box-1.14.7-linux-amd64/LICENSE: Cannot change ownership to uid 1001, gid 1001: Invalid argument
+tar: sing-box-1.14.7-linux-amd64/libcronet.so: Cannot change ownership to uid 1001, gid 1001: Invalid argument
+tar: sing-box-1.14.7-linux-amd64: Cannot change ownership to uid 1001, gid 1001: Invalid argument
+tar: Exiting with failure status due to previous errors
+--- systemctl calls (should be empty) ---
+none
+===== 8. host unchanged =====
+--- passwd/group/shadow sha256 before ---
+/etc/passwd 3ddffc9d0dd21e45662b379399bb6433c56b1cc8a89517901ad5a2d374e668b5
+/etc/group 68a786a8ed5e5c9b0f5fb2ff7090bbfb9b9495d230ba1455e75e54531c459e76
+/etc/shadow ERR:PermissionError
+--- after ---
+/etc/passwd 3ddffc9d0dd21e45662b379399bb6433c56b1cc8a89517901ad5a2d374e668b5
+/etc/group 68a786a8ed5e5c9b0f5fb2ff7090bbfb9b9495d230ba1455e75e54531c459e76
+/etc/shadow ERR:PermissionError
+PASS passwd/group/shadow hashes unchanged
+PASS still absent /opt/sing-box-node
+PASS still absent /etc/sing-box-node
+PASS still absent /var/lib/sing-box-node
+PASS still absent /etc/systemd/system/sing-box-node.service
+PASS still absent /root/sing-box-node.txt
+PASS still absent /var/backups/sing-box-node
+PASS user sing-box-node still absent
+PASS no sing-box process
+PASS report contains no generated key
+===== 6b. uninstall without purge leaves config =====
+rc=0
+已停止服务并删除程序。配置仍留在 /etc/sing-box-node（未删除密钥）。
+SSH 和防火墙未改动
+config_still_present True
+config_unchanged True
+unit_gone True
+prefix_gone True
+PASS uninstall without purge keeps placeholder config and removes unit/prefix
+===== 7-note =====
+Test 7 aborted inside tar -xzf (exit 2) because the user namespace cannot apply archive uid 1001. systemctl was not called. useradd was not reached. This is an abnormal-exit observation, not a useradd test.
+===== leftovers =====
+HOST_OK /opt/sing-box-node
+HOST_OK /etc/sing-box-node
+HOST_OK /etc/systemd/system/sing-box-node.service
