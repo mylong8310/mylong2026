@@ -1,0 +1,12 @@
+# Official package download verification (audit phase)
+
+ran_at_utc: 2026-12-02
+command: ./mgmt/download.sh
+artifact: sing-box-1.14.7-linux-amd64.tar.gz
+url: https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-linux-amd64.tar.gz
+trusted_sha256_source: GitHub Releases API asset.digest (pinned in mgmt/VERSION.lock)
+trusted_sha256: f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a
+computed_sha256: f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a
+result: MATCH_OK
+install_attempt_under_gate: refused (SB_AUDIT_PHASE=1)
+note: computed hash alone is not proof of authenticity; match against trusted digest is required.

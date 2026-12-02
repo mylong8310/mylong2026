@@ -1,0 +1,49 @@
+# Sing-box pinned release lockfile
+# Trusted channel: GitHub Releases API digests for SagerNet/sing-box assets.
+# Self-computed hashes of local copies are integrity records only; they do not
+# prove authenticity unless compared to the trusted digests below.
+
+SING_BOX_VERSION=1.14.7
+SING_BOX_TAG=v1.14.7
+SING_BOX_RELEASE_URL=https://github.com/SagerNet/sing-box/releases/tag/v1.14.7
+SING_BOX_PUBLISHED_AT=2026-12-01T11:44:16Z
+SING_BOX_CHANNEL=stable
+SING_BOX_PRERELEASE=false
+
+# Primary artifact for generic Linux (static binary tarball)
+ARTIFACT_LINUX_AMD64=sing-box-1.14.7-linux-amd64.tar.gz
+ARTIFACT_LINUX_AMD64_URL=https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-linux-amd64.tar.gz
+ARTIFACT_LINUX_AMD64_SHA256=f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a
+ARTIFACT_LINUX_AMD64_SIZE=32006206
+ARTIFACT_LINUX_AMD64_DIGEST_SOURCE=GitHub Releases API asset.digest for SagerNet/sing-box@v1.14.7
+
+ARTIFACT_LINUX_ARM64=sing-box-1.14.7-linux-arm64.tar.gz
+ARTIFACT_LINUX_ARM64_URL=https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-linux-arm64.tar.gz
+ARTIFACT_LINUX_ARM64_SHA256=281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a
+ARTIFACT_LINUX_ARM64_SIZE=29416390
+ARTIFACT_LINUX_ARM64_DIGEST_SOURCE=GitHub Releases API asset.digest for SagerNet/sing-box@v1.14.7
+
+# Optional packaged forms (same tag)
+ARTIFACT_DEB_AMD64=sing-box_1.14.7_linux_amd64.deb
+ARTIFACT_DEB_AMD64_URL=https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box_1.14.7_linux_amd64.deb
+ARTIFACT_DEB_AMD64_SHA256=152cf57e8a1bea7d492cd65e849e67320ce6b047c189d7a1f13ce55ed984d9e1
+
+ARTIFACT_DEB_ARM64=sing-box_1.14.7_linux_arm64.deb
+ARTIFACT_DEB_ARM64_URL=https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box_1.14.7_linux_arm64.deb
+ARTIFACT_DEB_ARM64_SHA256=40c615b5ad3ec44704751825bb6910f6084b639f18a62a275f94327dc5951b06
+
+# CVE status at lock time (manual review of GitHub Security Advisories)
+KNOWN_CVE_AFFECTING_LOCKED=none
+NOTE_CVE_2023_43644=Fixed in >=1.4.5 / >=1.5.0-rc.5; locked 1.14.7 is not affected
+ADVISORY_URL=https://github.com/SagerNet/sing-box/security/advisories
+
+# Compatibility target for this audit package
+COMPAT_OS=Linux (systemd)
+COMPAT_ARCH=amd64|arm64
+COMPAT_INIT=systemd
+COMPAT_KERNEL_MIN=note: verify host kernel/glibc before deploy; prefer official static tar.gz
+
+# Maintenance policy
+AUTO_UPDATE=false
+REMOTE_UPDATE_SCRIPT=forbidden
+REAUDIT_ON_ADVISORY=required

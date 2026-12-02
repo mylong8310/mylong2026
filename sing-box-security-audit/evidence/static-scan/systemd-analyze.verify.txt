@@ -1,0 +1,4 @@
+=== systemd-analyze verify /agent/repos/tmp-072fac5e81cbb4dd/systemd/sing-box-min.service ===
+sing-box-min.service: Command /opt/sing-box-min/bin/sing-box is not executable: No such file or directory
+sing-box-min.service: Command /opt/sing-box-min/bin/sing-box is not executable: No such file or directory
+EXPECTED_WARN_MISSING_BINARY_IN_AUDIT_PHASE

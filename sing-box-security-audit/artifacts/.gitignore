@@ -1,0 +1,7 @@
+# Large official binaries are downloaded for verification but not committed.
+*.tar.gz
+*.deb
+*.rpm
+!.gitignore
+!README.md
+!*.sha256

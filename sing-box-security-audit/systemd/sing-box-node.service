@@ -1,0 +1,41 @@
+[Unit]
+Description=sing-box private node (pinned official binary)
+Documentation=https://sing-box.sagernet.org
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sing-box-node
+Group=sing-box-node
+WorkingDirectory=/var/lib/sing-box-node
+StateDirectory=sing-box-node
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/sing-box-node
+ReadOnlyPaths=/etc/sing-box-node /opt/sing-box-node
+ExecStartPre=/opt/sing-box-node/bin/sing-box check -c /etc/sing-box-node/config.json
+ExecStart=/opt/sing-box-node/bin/sing-box -D /var/lib/sing-box-node -c /etc/sing-box-node/config.json run
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=20s
+TimeoutStopSec=20s
+LimitNOFILE=1048576
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sing-box-node
+
+[Install]
+WantedBy=multi-user.target

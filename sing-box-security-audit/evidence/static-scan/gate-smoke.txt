@@ -1,0 +1,3 @@
+=== gate smoke ===
+REFUSED_AS_EXPECTED
+error: audit phase gate: refusing 'install'. Set SB_AUDIT_PHASE=0 only after user confirmation of audit materials.

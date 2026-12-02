@@ -1,0 +1,25 @@
+# ShellCheck ShellCheck - shell script analysis tool version: 0.9.0 
+# severity threshold: warning
+# ran_at_utc 2026-12-02T02:39:21Z
+=== mgmt/backup.sh ===
+PASS
+=== mgmt/download.sh ===
+PASS
+=== mgmt/firewall-plan.sh ===
+PASS
+=== mgmt/install.sh ===
+PASS
+=== mgmt/lib/common.sh ===
+PASS
+=== mgmt/rollback.sh ===
+PASS
+=== mgmt/sb-min ===
+PASS
+=== mgmt/uninstall.sh ===
+PASS
+=== sb-node.sh ===
+PASS
+=== scripts/audit-static.sh ===
+PASS
+=== scripts/fetch-release-meta.sh ===
+PASS
