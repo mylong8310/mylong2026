@@ -31,6 +31,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 ReadWritePaths=/var/lib/sing-box-node
 ReadOnlyPaths=/etc/sing-box-node /opt/sing-box-node
+ExecStartPre=+/opt/sing-box-node/bin/sb-node --check-permissions
 ExecStartPre=/opt/sing-box-node/bin/sing-box check -c /etc/sing-box-node/config.json
 ExecStart=/opt/sing-box-node/bin/sing-box -D /var/lib/sing-box-node -c /etc/sing-box-node/config.json run
 Restart=on-failure

@@ -11,11 +11,13 @@ readonly PREFIX=/opt/sing-box-node CONFIG_DIR=/etc/sing-box-node STATE_DIR=/var/
 readonly UNIT_NAME=sing-box-node.service SERVICE_USER=sing-box-node
 readonly UNIT_PATH=/etc/systemd/system/sing-box-node.service CLIENT_NOTE=/root/sing-box-node.txt
 readonly BACKUP_ROOT=/var/backups/sing-box-node
-readonly UNIT_SHA=c99244867d12c6fbdb16a97baa892f8394c1abc5731de707b52e4d8340bc0c11
+readonly UNIT_SHA=0fd0d2e6608bb6a687287f153ae5e59172691a0480eb9f74921dc83046af5bae
 readonly LEGACY_UNIT_SHA=fc781e9f3f30f392b02b75e84bd4a6bc1048fe838d21560026b4443f609ec70c
+readonly PREVIOUS_UNIT_SHA=c99244867d12c6fbdb16a97baa892f8394c1abc5731de707b52e4d8340bc0c11
 readonly MARKER="${CONFIG_DIR}/.managed" MARKER_CONTENT=sing-box-node-v2
 
 PORT=8443 HY2_PORT='' LISTEN=0.0.0.0 ACTION=install
+NODE_ADDRESS=''
 REALITY_TARGET='' REALITY_TARGET_PORT=443 REALITY_NAME='' HY2_NAME='' HY2_CERT='' HY2_KEY=''
 CONFIRM=0 DRY_RUN=0 FORCE=0 PURGE=0
 ARCH='' ASSET='' ASSET_URL='' ASSET_SHA='' ASSET_SIZE=''
@@ -37,6 +39,7 @@ sudo ./sb-node.sh --confirm --reality-target tls.example.net \
 --port 8443               VLESS + REALITY TCP 端口
 --hy2-port PORT           Hysteria2 UDP 端口，默认与 --port 相同
 --listen 0.0.0.0          IPv4 或 IPv6 监听地址
+--node-address IP         节点公网 IP，同时禁止代理访问该地址
 --reality-target-port 443 自有 REALITY 握手目标的 TLS 端口
 --force                   备份并更换两套节点凭据，或迁移旧版节点
 --dry-run                 查看计划，不下载、不写入
@@ -56,16 +59,17 @@ parse_args() {
       --dry-run) DRY_RUN=1; shift ;;
       --force) FORCE=1; shift ;;
       --purge) PURGE=1; shift ;;
-      --uninstall|--status|--show)
+      --uninstall|--status|--show|--check-permissions)
         [[ "$ACTION" == install ]] || die "只接受一个操作"
         ACTION="${1#--}"; shift ;;
-      --port|--hy2-port|--listen|--reality-target|--reality-target-port|--reality-server-name|--hy2-server-name|--hy2-cert|--hy2-key)
+      --port|--hy2-port|--listen|--node-address|--reality-target|--reality-target-port|--reality-server-name|--hy2-server-name|--hy2-cert|--hy2-key)
         [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "选项缺少值"
         positional=1
         case "$1" in
           --port) PORT="$2" ;;
           --hy2-port) HY2_PORT="$2" ;;
           --listen) LISTEN="$2" ;;
+          --node-address) NODE_ADDRESS="$2" ;;
           --reality-target) REALITY_TARGET="$2" ;;
           --reality-target-port) REALITY_TARGET_PORT="$2" ;;
           --reality-server-name) REALITY_NAME="$2" ;;
@@ -94,12 +98,12 @@ validate_inputs() {
   if ! valid_port "$PORT" 1024 || ! valid_port "$HY2_PORT" 1024 || ! valid_port "$REALITY_TARGET_PORT" 1; then
     die "端口不合法，节点必须使用 1024–65535"
   fi
-  python3 - "$LISTEN" "$REALITY_TARGET" "$REALITY_NAME" "$HY2_NAME" <<'PY' || die "监听地址或 TLS 主机名不合法"
+  python3 - "$LISTEN" "$REALITY_TARGET" "$NODE_ADDRESS" "$REALITY_NAME" "$HY2_NAME" <<'PY' || die "监听地址或 TLS 主机名不合法"
 import ipaddress
 import re
 import sys
 
-listen, target, *names = sys.argv[1:]
+listen, target, node_address, *names = sys.argv[1:]
 def is_ip(value):
     try:
         ipaddress.ip_address(value)
@@ -113,7 +117,8 @@ def is_name(value):
         for label in value.split(".")
     ) and not is_ip(value)
 
-sys.exit(not (is_ip(listen) and (not target or is_ip(target) or is_name(target))
+sys.exit(not (is_ip(listen) and (not node_address or is_ip(node_address))
+              and (not target or is_ip(target) or is_name(target))
               and all(not name or is_name(name) for name in names)))
 PY
 }
@@ -168,6 +173,59 @@ read_unit_hash() {
   if exists "$UNIT_PATH"; then file_sha "$UNIT_PATH"; fi
 }
 
+inspect_sensitive_permissions() {
+  python3 - "$SERVICE_USER" "$CONFIG_DIR" "$CLIENT_NOTE" "$BACKUP_ROOT" "$MARKER" "$PREFIX" <<'PY' \
+    || die "敏感路径权限、属组或 ACL 不符合要求"
+import errno
+import grp
+import os
+import stat
+import sys
+
+user, config_dir, note, backup, marker, prefix = sys.argv[1:]
+try:
+    group_id = grp.getgrnam(user).gr_gid
+except KeyError:
+    group_id = None
+
+paths = {
+    "/root": (0, 0, 0o700),
+    config_dir: (0, group_id, 0o750),
+    note: (0, 0, 0o600),
+    backup: (0, 0, 0o700),
+    marker: (0, 0, 0o600),
+}
+for name in ("config.json", "hy2.crt", "hy2.key"):
+    paths[f"{config_dir}/{name}"] = (0, group_id, 0o640)
+
+# Reject extended access and default ACLs before trusting modes or inherited
+# permissions. No ACL utilities or additional packages are needed.
+parents = ["/opt", "/etc", "/var", "/var/lib", "/var/backups",
+           "/etc/systemd", "/etc/systemd/system", prefix, f"{prefix}/bin"]
+try:
+    for path in [*parents, *paths]:
+        if not os.path.lexists(path):
+            continue
+        attrs = os.lstat(path)
+        if stat.S_ISLNK(attrs.st_mode):
+            sys.exit(1)
+        if path in paths:
+            owner, group, mode = paths[path]
+            if (attrs.st_uid, attrs.st_gid, stat.S_IMODE(attrs.st_mode)) != (owner, group, mode):
+                sys.exit(1)
+        for attribute in ("system.posix_acl_access", "system.posix_acl_default"):
+            try:
+                os.getxattr(path, attribute, follow_symlinks=False)
+            except OSError as error:
+                if error.errno not in (errno.ENODATA, errno.ENOTSUP):
+                    raise
+            else:
+                sys.exit(1)
+except OSError:
+    sys.exit(1)
+PY
+}
+
 inspect_paths() {
   local path installed_hash
   for path in /opt /etc /var /var/lib /var/backups /etc/systemd /etc/systemd/system /root \
@@ -179,12 +237,13 @@ inspect_paths() {
   fi
   for path in "$UNIT_PATH" "$CLIENT_NOTE" "$MARKER" "$CONFIG_DIR/config.json" \
     "$CONFIG_DIR/hy2.crt" "$CONFIG_DIR/hy2.key" "$PREFIX/VERSION" \
-    "$PREFIX/bin/sing-box" "$PREFIX/bin/libcronet.so"; do
+    "$PREFIX/bin/sing-box" "$PREFIX/bin/libcronet.so" "$PREFIX/bin/sb-node"; do
     check_file "$path"
   done
+  inspect_sensitive_permissions
   installed_hash="$(read_unit_hash)"
   case "$installed_hash" in
-    ""|"$UNIT_SHA"|"$LEGACY_UNIT_SHA") ;;
+    ""|"$UNIT_SHA"|"$PREVIOUS_UNIT_SHA"|"$LEGACY_UNIT_SHA") ;;
     *) die "同名单元不属于当前脚本，拒绝覆盖或卸载" ;;
   esac
   if exists "$MARKER"; then
@@ -466,9 +525,10 @@ stage_configuration() {
     die "HY2 证书名称、有效期、用途或私钥不匹配"
   fi
   python3 - "$stage" "$CONFIG_DIR" "$LISTEN" "$PORT" "$HY2_PORT" \
-    "$REALITY_TARGET" "$REALITY_TARGET_PORT" "$REALITY_NAME" "$HY2_NAME" <<'PY' \
+    "$REALITY_TARGET" "$REALITY_TARGET_PORT" "$REALITY_NAME" "$HY2_NAME" "$NODE_ADDRESS" <<'PY' \
     || die "生成双协议配置失败"
 import json
+import ipaddress
 import pathlib
 import re
 import secrets
@@ -476,8 +536,18 @@ import subprocess
 import sys
 import uuid
 
-stage_name, config_dir, listen, port, hy2_port, target, target_port, reality_name, hy2_name = sys.argv[1:]
+stage_name, config_dir, listen, port, hy2_port, target, target_port, reality_name, hy2_name, node_address = sys.argv[1:]
 stage = pathlib.Path(stage_name)
+addresses = set()
+try:
+    interfaces = json.loads(subprocess.check_output(["ip", "-json", "address", "show"], text=True))
+    for interface in interfaces:
+        for address in interface.get("addr_info", []):
+            addresses.add(str(ipaddress.ip_address(address["local"])))
+    if node_address:
+        addresses.add(str(ipaddress.ip_address(node_address)))
+except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+    sys.exit(1)
 try:
     result = subprocess.run([stage / "sing-box", "generate", "reality-keypair"],
                             text=True, capture_output=True, check=True)
@@ -513,7 +583,22 @@ cfg = {
         },
     ],
     "dns": {"servers": [{"type": "local", "tag": "system-dns"}]},
-    "route": {"default_domain_resolver": "system-dns"},
+    "route": {
+        "default_domain_resolver": "system-dns",
+        "rules": [
+            {"action": "resolve", "server": "system-dns"},
+            {"ip_is_private": True, "action": "reject", "no_drop": True},
+            {
+                "ip_cidr": [
+                    "0.0.0.0/8", "100.64.0.0/10", "224.0.0.0/4", "240.0.0.0/4",
+                    "::/96", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48",
+                    "100::/64", "2001::/32", "2002::/16", "fc00::/7", "fe80::/10", "ff00::/8",
+                    *sorted(addresses),
+                ],
+                "action": "reject", "no_drop": True,
+            },
+        ],
+    },
     "outbounds": [{"type": "direct", "tag": "direct"}],
 }
 
@@ -527,7 +612,7 @@ tls = cfg["inbounds"][1]["tls"]
 tls["certificate_path"], tls["key_path"] = str(stage / "hy2.crt"), str(stage / "hy2.key")
 write_json("check.json", cfg)
 write_json("client.json", {
-    "server": "填写节点公网地址",
+    "server": node_address or "填写节点公网地址",
     "vless_reality": {"port": int(port), "server_name": reality_name, "uuid": user_id,
                       "flow": "xtls-rprx-vision", "public_key": public_key, "short_id": short_id},
     "hysteria2": {"port": int(hy2_port), "server_name": hy2_name, "password": hy2_password},
@@ -614,14 +699,22 @@ cmd_status() {
   require_tools systemctl ss python3
   [[ -f "$UNIT_PATH" ]] || die "未安装 $UNIT_NAME"
   inspect_paths
+  verify_account
   inspect_manager
   show_metadata
   service_health || die "$UNIT_NAME 未通过进程和端口健康检查（systemd: $MANAGER_ACTIVE）"
 }
 
+cmd_check_permissions() {
+  [[ "$EUID" == 0 ]] || die "权限检查需要 root"
+  require_tools python3 stat sha256sum cut getent id awk grep
+  inspect_paths
+  verify_account
+}
+
 install_node() {
   local bundled stage path nologin
-  require_tools cmp curl id openssl ss useradd userdel
+  require_tools cmp curl id ip openssl ss useradd userdel
   [[ -n "$REALITY_TARGET" && -n "$REALITY_NAME" && -n "$HY2_NAME" && -n "$HY2_CERT" && -n "$HY2_KEY" ]] \
     || die "须提供自有 REALITY TLS 目标、SNI 和 HY2 域名、证书、私钥"
   bundled="$(dirname -- "${BASH_SOURCE[0]}")/systemd/$UNIT_NAME"
@@ -643,8 +736,9 @@ install_node() {
   download_verified
   stage_configuration
   install -m 0644 -- "$bundled" "$stage/$UNIT_NAME"
+  install -m 0755 -- "${BASH_SOURCE[0]}" "$stage/sb-node"
   [[ "$(file_sha "$stage/$UNIT_NAME")" == "$UNIT_SHA" ]] || die "配套单元在读取时发生变化"
-  for path in "$PREFIX/bin/sing-box" "$PREFIX/bin/libcronet.so" "$PREFIX/VERSION" \
+  for path in "$PREFIX/bin/sing-box" "$PREFIX/bin/libcronet.so" "$PREFIX/bin/sb-node" "$PREFIX/VERSION" \
     "$CONFIG_DIR/config.json" "$CONFIG_DIR/hy2.crt" "$CONFIG_DIR/hy2.key" \
     "$UNIT_PATH" "$CLIENT_NOTE" "$MARKER"; do snapshot "$path"; done
 
@@ -668,6 +762,7 @@ install_node() {
   [[ "$(stat -c '%u:%g:%a' -- "$CONFIG_DIR")" == "0:$SERVICE_GID:750" ]] \
     || die "配置目录属主、属组或权限异常"
   replace_file "$stage/sing-box" "$PREFIX/bin/sing-box" 0755 root root
+  replace_file "$stage/sb-node" "$PREFIX/bin/sb-node" 0755 root root
   replace_file "$stage/libcronet.so" "$PREFIX/bin/libcronet.so" 0644 root root
   replace_file "$stage/VERSION" "$PREFIX/VERSION" 0644 root root
   replace_file "$stage/hy2.crt" "$CONFIG_DIR/hy2.crt" 0640 root "$SERVICE_GID"
@@ -676,6 +771,7 @@ install_node() {
   replace_file "$stage/client.json" "$CLIENT_NOTE" 0600 root root
   replace_file "$stage/marker" "$MARKER" 0600 root root
   replace_file "$stage/$UNIT_NAME" "$UNIT_PATH" 0644 root root
+  inspect_sensitive_permissions
   SYSTEMD_TOUCHED=1
   if ! systemctl daemon-reload || ! systemctl enable "$UNIT_NAME" >/dev/null 2>&1 \
     || ! systemctl start "$UNIT_NAME" >/dev/null 2>&1; then
@@ -692,7 +788,7 @@ install_node() {
 
 cmd_uninstall() {
   local path
-  local -a paths=("$UNIT_PATH" "$PREFIX/bin/sing-box" "$PREFIX/bin/libcronet.so" "$PREFIX/VERSION")
+  local -a paths=("$UNIT_PATH" "$PREFIX/bin/sing-box" "$PREFIX/bin/libcronet.so" "$PREFIX/bin/sb-node" "$PREFIX/VERSION")
   if (( ! MANAGED )); then info "没有托管的节点"; return 0; fi
   verify_account
   if (( PURGE )); then
@@ -731,7 +827,8 @@ cmd_uninstall() {
 main() {
   parse_args "$@"
   case "$ACTION" in
-    show) require_tools python3; show_metadata; return ;;
+    show) cmd_check_permissions; show_metadata; return ;;
+    check-permissions) cmd_check_permissions; return ;;
     status) cmd_status; return ;;
     install)
       require_tools python3

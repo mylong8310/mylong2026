@@ -27,9 +27,13 @@ tmp="$(mktemp -d)"
 declare -a children=()
 step=init
 opt_mode="$(stat -c '%a' /opt)"
+fixture_ns=sb-node-fixture
 cleanup() {
   local pid rc=$?
   for pid in "${children[@]}"; do kill "$pid" 2>/dev/null || true; done
+  ip netns del "$fixture_ns" 2>/dev/null || true
+  ip link del sb-node-host 2>/dev/null || true
+  if [[ -f "$tmp/hosts.before" ]]; then cat "$tmp/hosts.before" >/etc/hosts; fi
   if [[ "$(stat -c '%a' /opt)" != "$opt_mode" ]]; then chmod "$opt_mode" /opt; fi
   if (( rc )); then
     printf 'FAIL %s (exit %s)\n' "$step" "$rc" >&2
@@ -37,7 +41,7 @@ cleanup() {
       -p UnitFileState -p Result -p ExecMainStatus --no-pager || true
     if [[ -f "$tmp/last-node-output" ]]; then
       # Report matching diagnostic labels only, never raw process output.
-      grep -oE '^error: (目录类型或属主不符|目录权限不符|文件权限不符|同名单元不属于当前脚本|已安装单元状态不符合预期|发现其它来源的同名 systemd 单元|发现单元覆盖文件|配套 systemd 单元缺失|发现没有托管标记|发现未由脚本托管的同名用户|节点用户或组属性不符合|节点 UID 或 GID 已由其它账户共用|无法核验节点组锁定状态|节点组密码未锁定|核心版本与发布锁不符|官方发布包大小或 SHA256 不符|生成双协议配置失败|官方核心拒绝预检配置|HY2 证书名称|systemd 无法启用或启动节点|节点未通过进程和端口健康检查|旧节点文件权限异常|没有可读取的节点配置|已有节点配置|回滚失败)' \
+      grep -oE '^error: (敏感路径权限、属组或 ACL 不符合要求|目录类型或属主不符|目录权限不符|文件权限不符|同名单元不属于当前脚本|已安装单元状态不符合预期|发现其它来源的同名 systemd 单元|发现单元覆盖文件|配套 systemd 单元缺失|发现没有托管标记|发现未由脚本托管的同名用户|节点用户或组属性不符合|节点 UID 或 GID 已由其它账户共用|无法核验节点组锁定状态|节点组密码未锁定|核心版本与发布锁不符|官方发布包大小或 SHA256 不符|生成双协议配置失败|官方核心拒绝预检配置|HY2 证书名称|systemd 无法启用或启动节点|节点未通过进程和端口健康检查|旧节点文件权限异常|没有可读取的节点配置|已有节点配置|回滚失败)' \
         "$tmp/last-node-output" | sort -u || true
     fi
     if [[ "$step" == legacy* ]]; then
@@ -115,7 +119,46 @@ done
 [[ -f "$tmp/udp-ready" ]] && curl -fsS http://127.0.0.1:19444/ >/dev/null
 pass
 
-args=(--confirm --listen 127.0.0.1 --port 18443 --reality-target 127.0.0.1
+step="public-address fixture in an isolated network namespace"
+# The global-looking destinations exist only inside this disposable VM's
+# namespace. Production routing policy is used without a test allowlist.
+ip netns add "$fixture_ns"
+ip link add sb-node-host type veth peer name sb-node-peer
+ip link set sb-node-peer netns "$fixture_ns"
+ip addr add 192.0.2.1/30 dev sb-node-host
+ip link set sb-node-host up
+ip -n "$fixture_ns" addr add 192.0.2.2/30 dev sb-node-peer
+ip -n "$fixture_ns" link set sb-node-peer up
+ip -n "$fixture_ns" link set lo up
+for address in 93.184.216.34 93.184.216.35 10.77.0.2 169.254.77.2; do
+  ip -n "$fixture_ns" addr add "$address/32" dev lo
+  ip route add "$address/32" via 192.0.2.2
+done
+ip -n "$fixture_ns" route add default via 192.0.2.1
+cp /etc/hosts "$tmp/hosts.before"
+printf '\n93.184.216.34 node-public.test node-mixed.test\n127.0.0.1 node-loop.test node-mixed.test\n10.77.0.2 node-private.test\n169.254.77.2 node-linklocal.test\n' >>/etc/hosts
+ip netns exec "$fixture_ns" python3 -m http.server 19444 --bind 0.0.0.0 --directory "$tmp/http" >"$tmp/public-http-log" 2>&1 &
+children+=("$!")
+ip netns exec "$fixture_ns" python3 - <<'PY' >"$tmp/public-udp-log" 2>&1 &
+import socket
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind(("0.0.0.0", 19445))
+while True:
+    data, address = sock.recvfrom(1024)
+    sock.sendto(data, address)
+PY
+children+=("$!")
+for (( attempt=0; attempt<40; attempt++ )); do
+  if curl --noproxy '*' -fsS http://93.184.216.34:19444/ >/dev/null 2>&1; then break; fi
+  sleep .1
+done
+curl --noproxy '*' -fsS http://10.77.0.2:19444/ >/dev/null
+curl --noproxy '*' -fsS http://169.254.77.2:19444/ >/dev/null
+curl --noproxy '*' -fsS http://93.184.216.35:19444/ >/dev/null
+pass
+
+args=(--confirm --listen 127.0.0.1 --port 18443 --node-address 93.184.216.35 --reality-target 127.0.0.1
   --reality-target-port 19443 --reality-server-name tls.test --hy2-server-name hy2.test
   --hy2-cert "$tmp/fixture.crt" --hy2-key "$tmp/fixture.key")
 
@@ -171,7 +214,7 @@ node --show
 node --status
 pass
 
-step="VLESS REALITY and Hysteria2 authenticated loopback traffic"
+step="VLESS REALITY and Hysteria2 authenticated traffic with production egress policy"
 python3 - "$note" "$tmp" <<'PY'
 import json
 import pathlib
@@ -220,7 +263,7 @@ children+=("$!")
 for client_port in 19481 19482; do
   for (( attempt=0; attempt<20; attempt++ )); do
     if result="$(curl -fsS --noproxy '' --max-time 3 --socks5-hostname "127.0.0.1:$client_port" \
-      http://127.0.0.1:19444/ 2>/dev/null)"; then break; fi
+      http://93.184.216.34:19444/ 2>/dev/null)"; then break; fi
     sleep .25
   done
   [[ "$result" == sing-box-loopback-ok ]]
@@ -229,7 +272,7 @@ done
 for client_port in 19483 19484; do
   ss -H -ltn "sport = :$client_port" | grep -q "127.0.0.1:$client_port"
   reject curl -fsS --noproxy '' --max-time 3 --socks5-hostname "127.0.0.1:$client_port" \
-    http://127.0.0.1:19444/ >"$tmp/rejected-client" 2>&1
+    http://93.184.216.34:19444/ >"$tmp/rejected-client" 2>&1
 done
 python3 - <<'PY'
 import socket
@@ -243,11 +286,57 @@ with socket.create_connection(("127.0.0.1", 19482), timeout=5) as control, \
     assert stream.read(4) == b"\x05\x00\x00\x01"
     host = socket.inet_ntoa(stream.read(4))
     port, = struct.unpack("!H", stream.read(2))
-    address = b"\x00\x00\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", 19445)
+    address = b"\x00\x00\x00\x01" + socket.inet_aton("93.184.216.34") + struct.pack("!H", 19445)
     udp.settimeout(8)
     udp.sendto(address + b"udp-round-trip", (host, port))
     assert udp.recvfrom(1024)[0] == address + b"udp-round-trip"
 PY
+pass
+
+step="egress rejects private, link-local, metadata, mapped IPv6 and node addresses"
+python3 scripts/test-node-egress.py
+pass
+
+step="permissions and ACL drift block status and systemd start"
+for path in "$config" "$base/hy2.key" "$base/hy2.crt" "$note" "$base" /root; do
+  old_mode="$(stat -c '%a' "$path")"
+  chmod o+r "$path"
+  if [[ -d "$path" ]]; then chmod o+x "$path"; fi
+  reject node --status
+  systemctl stop "$unit"
+  reject systemctl start "$unit" >/dev/null 2>&1
+  chmod "$old_mode" "$path"
+  systemctl reset-failed "$unit"
+  systemctl start "$unit"
+  node --status
+done
+python3 - "$base/hy2.key" "$tmp/acl.before" <<'PY'
+import os
+import struct
+import sys
+
+path, backup = sys.argv[1:]
+with open(backup, "w") as file:
+    file.write(str(os.stat(path).st_mode & 0o777))
+entries = [(1, 6, 0xffffffff), (2, 4, 65534), (4, 4, 0xffffffff),
+           (16, 4, 0xffffffff), (32, 0, 0xffffffff)]
+os.setxattr(path, "system.posix_acl_access",
+            struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries))
+PY
+[[ "$(stat -c '%a' "$base/hy2.key")" == 640 ]]
+reject node --status
+systemctl stop "$unit"
+reject systemctl start "$unit" >/dev/null 2>&1
+python3 - "$base/hy2.key" <<'PY'
+import os
+import sys
+
+os.removexattr(sys.argv[1], "system.posix_acl_access")
+PY
+chmod 0640 "$base/hy2.key"
+systemctl reset-failed "$unit"
+systemctl start "$unit"
+node --status
 pass
 
 step="repeat install and certificate mismatch leave running config intact"
