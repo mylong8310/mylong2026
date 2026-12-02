@@ -25,9 +25,11 @@ fi
 tmp="$(mktemp -d)"
 declare -a children=()
 step=init
+opt_mode="$(stat -c '%a' /opt)"
 cleanup() {
   local pid rc=$?
   for pid in "${children[@]}"; do kill "$pid" 2>/dev/null || true; done
+  if [[ "$(stat -c '%a' /opt)" != "$opt_mode" ]]; then chmod "$opt_mode" /opt; fi
   if (( rc )); then
     printf 'FAIL %s (exit %s)\n' "$step" "$rc" >&2
     systemctl show "$unit" -p LoadState -p ActiveState -p FragmentPath -p DropInPaths \
@@ -109,6 +111,16 @@ args=(--confirm --listen 127.0.0.1 --port 18443 --reality-target 127.0.0.1
   --reality-target-port 19443 --reality-server-name tls.test --hy2-server-name hy2.test
   --hy2-cert "$tmp/fixture.crt" --hy2-key "$tmp/fixture.key")
 
+step="insecure parent blocks installation"
+if (( 8#$opt_mode & 0022 )); then
+  reject node "${args[@]}"
+  grep -q '^error: 目录权限不符：/opt$' "$tmp/node-output"
+  # GitHub's image gives /opt mode 0777. Tighten this fixture VM only.
+  chmod go-w /opt
+fi
+[[ ! -e "$backups" && ! -e "$unitfile" ]]
+pass
+
 step="missing or modified bundled unit fails before mutation"
 mkdir "$tmp/unit-test" "$tmp/unit-test/systemd"
 cp sb-node.sh "$tmp/unit-test/"
@@ -125,6 +137,14 @@ reject node "${args[@]}"
 grep -q '未由脚本托管的同名用户' "$tmp/node-output"
 [[ "$(getent passwd sing-box-node | cut -d: -f7)" == /bin/bash && ! -e "$backups" ]]
 userdel sing-box-node
+pass
+
+step="failed initial start removes only resources created during the transaction"
+reject node "${args[@]}" --hy2-port 19445
+grep -q '已回滚节点文件和服务状态' "$tmp/node-output"
+[[ ! -e "$unitfile" && ! -e "$base" && ! -e "$note" && ! -e "$backups" && ! -e /opt/sing-box-node ]]
+[[ ! -e /var/lib/sing-box-node ]]
+if getent passwd sing-box-node >/dev/null || getent group sing-box-node >/dev/null; then exit 1; fi
 pass
 
 step="official archive and real systemd install"
