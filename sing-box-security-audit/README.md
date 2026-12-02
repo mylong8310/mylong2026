@@ -17,6 +17,7 @@
 - 锁定官方稳定版：**sing-box v1.14.7**
 - 可信来源：GitHub Releases + API 资产 `digest`（可信 SHA256）
 - CVE-2023-43644 **不影响** 1.14.7
+- 两架构的 Go 二进制扫描均命中 24 条依赖公告，运行路径和目标 VPS 安全验收仍需确认。详见[验证记录](evidence/node-dual-protocol-tests.md#go-依赖漏洞)。
 - 第三方一键脚本仅作检查项参照，不执行、不继承
 
 完整报告：[`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md)

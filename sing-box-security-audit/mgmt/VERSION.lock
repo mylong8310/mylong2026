@@ -32,8 +32,9 @@ ARTIFACT_DEB_ARM64=sing-box_1.14.7_linux_arm64.deb
 ARTIFACT_DEB_ARM64_URL=https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box_1.14.7_linux_arm64.deb
 ARTIFACT_DEB_ARM64_SHA256=40c615b5ad3ec44704751825bb6910f6084b639f18a62a275f94327dc5951b06
 
-# CVE status at lock time (manual review of GitHub Security Advisories)
-KNOWN_CVE_AFFECTING_LOCKED=none
+# Published Go dependency findings in both official binaries. Runtime
+# reachability is under review. See evidence/node-dual-protocol-tests.md.
+KNOWN_CVE_AFFECTING_LOCKED=dependency_findings_under_review
 NOTE_CVE_2023_43644=Fixed in >=1.4.5 / >=1.5.0-rc.5; locked 1.14.7 is not affected
 ADVISORY_URL=https://github.com/SagerNet/sing-box/security/advisories
 

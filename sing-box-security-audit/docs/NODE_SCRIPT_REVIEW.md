@@ -24,11 +24,15 @@
 ## 版本与已知漏洞
 
 - 2026-12-03（北京时间）复查 SagerNet 发布页和 Release API。v1.14.7 为 stable，官方 amd64、arm64 资产的尺寸与 SHA256 均匹配现有 `mgmt/VERSION.lock`，继续使用原锁。官方通用 Linux 包随附 `libcronet.so`，同目录安装。运行目标是 Linux、systemd、Bash、Python 3、OpenSSL 和 iproute2。 [官方发布](https://github.com/SagerNet/sing-box/releases/tag/v1.14.7) · [发布 API](https://api.github.com/repos/SagerNet/sing-box/releases/tags/v1.14.7) · [构建与配套库](https://sing-box.sagernet.org/installation/build-from-source/)
-- 上游公开公告中的 CVE-2023-43644 / GHSA-r5hm-mp3j-285g 涉及早期 SOCKS 入站，v1.14.7 超出影响范围。脚本的生产配置未启用 SOCKS 或 Clash API external UI。上游 #4117 是 issue，单列为未裁定问题。公告核查限于公开信息和本次功能范围。 [上游公告](https://github.com/SagerNet/sing-box/security/advisories) · [GHSA-r5hm-mp3j-285g](https://github.com/SagerNet/sing-box/security/advisories/GHSA-r5hm-mp3j-285g) · [上游 #4117](https://github.com/SagerNet/sing-box/issues/4117)
+- 上游公开公告中的 CVE-2023-43644 / GHSA-r5hm-mp3j-285g 涉及早期 SOCKS 入站，v1.14.7 超出影响范围。脚本的生产配置未启用 SOCKS 或 Clash API external UI。external UI 相关 issue #4117 被上游关闭为 `not planned`，上游公告页无对应 GHSA。 [上游公告](https://github.com/SagerNet/sing-box/security/advisories) · [GHSA-r5hm-mp3j-285g](https://github.com/SagerNet/sing-box/security/advisories/GHSA-r5hm-mp3j-285g) · [上游 #4117](https://github.com/SagerNet/sing-box/issues/4117)
+- 对两架构的官方发布二进制以 Go 官方数据库运行 `govulncheck -mode binary`，均在 9 个模块中检出 24 条公告的易受影响符号。数据库结果包含 HTTP/2、gRPC 和压缩库等依赖。二进制模式能识别符号，无法判定该符号在当前配置下的实际调用路径。官方最新稳定版仍是 v1.14.7，锁定版本与资产摘要保持原值，公网部署安全验收保持待验证。 [模块、公告编号和运行证据](../evidence/node-dual-protocol-tests.md#go-依赖漏洞) · [Go 扫描说明](https://go.dev/doc/security/vuln/)
+- 按 v1.14.7 源码核对载入路径。此配置实例化原生 VLESS+REALITY、HY2 的 QUIC 服务、direct 出站和 local DNS。VLESS 未配置 HTTP/2 或 gRPC 传输，HY2 使用 HTTP/3，未配置 realm 或伪装。gRPC/xDS、HTTP/2 传输、SSH、DHCP 和 Clash API 没有由节点配置启用的入口，这缩小了候选暴露面。共享依赖、启动和间接路径仍需核查。 [VLESS 入站源码](https://github.com/SagerNet/sing-box/blob/v1.14.7/protocol/vless/inbound.go) · [HY2 入站源码](https://github.com/SagerNet/sing-box/blob/v1.14.7/protocol/hysteria2/inbound.go) · [direct 出站源码](https://github.com/SagerNet/sing-box/blob/v1.14.7/protocol/direct/outbound.go)
 
 ## 已验证与待验证
 
-[双协议验证记录](../evidence/node-dual-protocol-tests.md) 跟踪具体执行结果和提交。GitHub 托管 VM 用 loopback 和一次性凭据，运行配置预检、真实 systemd、两个客户端通路、端口冲突回滚及卸载测试。公网连通性、运营商 UDP、目标机 systemd 与现有服务兼容性须等部署获得确认后验证。
+GitHub 托管的 Ubuntu 24.04.5 amd64 和 arm64 两台临时 VM 均通过语法与 ShellCheck、官方制品校验、配置预检、真实 systemd 启停、双协议认证连接、错误凭据拒绝、HY2 UDP 往返、端口冲突回滚、换钥和 IPv6 监听、状态检查及卸载测试。旧版迁移测试使用原提交的 unit 与一次性 SS2022 配置，验证迁移后保留原账户和旧配置快照。systemd 的离线安全评分在两架构均为 3.2（OK）。测试节点和客户端只用 loopback、一次性凭据。 [双协议验证记录](../evidence/node-dual-protocol-tests.md) · [源码测试提交](https://github.com/mylong8310/mylong2026/commit/cfbde315b261c1c16a16ca9c0da195cfcc2f4fd3)
+
+待验证包括 Go 依赖告警的实际可达性、非 Go 附件的独立漏洞覆盖，以及获得部署确认后才可检查的新加坡 VPS 系统、现有服务和实际公网 TCP/UDP 连通性。
 
 ## 未实现
 
