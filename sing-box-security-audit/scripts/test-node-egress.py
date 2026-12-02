@@ -70,6 +70,12 @@ def udp_through(port, destination):
 
 
 def main():
+    for destination in ("93.184.216.34", "93.184.216.35", "10.77.0.2", "169.254.77.2"):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as direct:
+            direct.settimeout(2)
+            direct.sendto(b"fixture-control", (destination, 19445))
+            payload, source = direct.recvfrom(1024)
+            assert payload == b"fixture-control" and source == (destination, 19445)
     denied = (
         "127.0.0.1", "::1", "::ffff:127.0.0.1", "10.77.0.2",
         "169.254.77.2", "169.254.169.254", "fd00:ec2::254",

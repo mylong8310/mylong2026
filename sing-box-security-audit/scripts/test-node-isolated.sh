@@ -140,13 +140,18 @@ printf '\n93.184.216.34 node-public.test node-mixed.test\n127.0.0.1 node-loop.te
 ip netns exec "$fixture_ns" python3 -m http.server 19444 --bind 0.0.0.0 --directory "$tmp/http" >"$tmp/public-http-log" 2>&1 &
 children+=("$!")
 ip netns exec "$fixture_ns" python3 - <<'PY' >"$tmp/public-udp-log" 2>&1 &
+import selectors
 import socket
 
-sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-sock.bind(("0.0.0.0", 19445))
+selector = selectors.DefaultSelector()
+for address in ("93.184.216.34", "93.184.216.35", "10.77.0.2", "169.254.77.2"):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((address, 19445))
+    selector.register(sock, selectors.EVENT_READ)
 while True:
-    data, address = sock.recvfrom(1024)
-    sock.sendto(data, address)
+    for event, _ in selector.select():
+        data, address = event.fileobj.recvfrom(1024)
+        event.fileobj.sendto(data, address)
 PY
 children+=("$!")
 for (( attempt=0; attempt<40; attempt++ )); do
