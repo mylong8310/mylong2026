@@ -3,6 +3,12 @@ name: Sing-box node isolation audit
 on:
   push:
     branches: [audit/sing-box-dual-protocol]
+    paths:
+      - .github/workflows/sing-box-node-audit.yml
+      - sing-box-security-audit/.gitattributes
+      - sing-box-security-audit/sb-node.sh
+      - sing-box-security-audit/systemd/sing-box-node.service
+      - sing-box-security-audit/scripts/test-node-isolated.sh
 
 permissions:
   contents: read
@@ -27,10 +33,29 @@ jobs:
         run: |
           bash --version | head -n 1
           shellcheck --version
-          bash -n sb-node.sh scripts/test-node-isolated.sh
+          bash -n sb-node.sh
+          bash -n scripts/test-node-isolated.sh
           shellcheck -x sb-node.sh scripts/test-node-isolated.sh
       - name: Verify protocols, transactional recovery and the systemd sandbox
         working-directory: sing-box-security-audit
         run: |
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT \
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,RUNNER_TEMP \
             bash scripts/test-node-isolated.sh
+      - name: Scan the verified official Go binary
+        if: always()
+        run: |
+          core="$RUNNER_TEMP/verified-sing-box"
+          if [[ ! -r "$core" ]]; then
+            echo 'Binary scan could not run because the verified core was not installed.'
+            exit 1
+          fi
+          GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+            GOBIN="$RUNNER_TEMP/vuln-tools" go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          go version -m "$core" | head -n 3
+          rc=0
+          "$RUNNER_TEMP/vuln-tools/govulncheck" -db https://vuln.go.dev -mode binary "$core" || rc=$?
+          if [[ "$rc" == 3 ]]; then
+            echo 'Published Go vulnerability matches require review of runtime reachability.'
+          elif [[ "$rc" != 0 ]]; then
+            exit "$rc"
+          fi

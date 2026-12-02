@@ -577,7 +577,8 @@ service_health() {
         else sockets="$(ss -H -lunp)" || return 1; fi
         if [[ "$addr" == *:* ]]; then endpoint="[$addr]:$port"; else endpoint="$addr:$port"; fi
         if ! awk -v endpoint="$endpoint" -v wildcard="*:$port" -v addr="$addr" -v pid="$pid" \
-          '($4 == endpoint || ($4 == wildcard && addr == "::")) && $0 ~ ("pid=" pid ",") {yes=1}
+          '($4 == endpoint || ($4 == wildcard && (addr == "::" || addr == "0.0.0.0"))) &&
+           $0 ~ ("pid=" pid ",") {yes=1}
            END {exit !yes}' <<< "$sockets"; then
           pid=
           break

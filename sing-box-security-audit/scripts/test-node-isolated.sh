@@ -5,6 +5,7 @@ set -euo pipefail
 umask 077
 
 [[ "$EUID" == 0 && "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted \
+  && -d "${RUNNER_TEMP:-}" \
   && "$(ps -p 1 -o comm=)" == systemd ]] || { echo "需要临时 GitHub 托管 systemd VM" >&2; exit 1; }
 
 unit=sing-box-node.service
@@ -156,6 +157,7 @@ systemctl is-active --quiet "$unit"
 [[ "$(stat -c '%u:%a' "$base/hy2.key")" == 0:640 ]]
 [[ "$(stat -c '%u:%a' /opt/sing-box-node/bin/libcronet.so)" == 0:644 ]]
 "$core" version
+install -m 0644 "$core" "$RUNNER_TEMP/verified-sing-box"
 systemd-analyze verify "$unitfile"
 systemd-analyze security --offline=yes "$unitfile"
 node --show
@@ -167,6 +169,7 @@ python3 - "$note" "$tmp" <<'PY'
 import json
 import pathlib
 import sys
+import uuid
 
 note, tmp = map(pathlib.Path, sys.argv[1:])
 details = json.loads(note.read_text())
@@ -194,6 +197,14 @@ config = {
         {"inbound": ["hy2-test"], "action": "route", "outbound": "hy2-test"},
     ]},
 }
+for tag, port, field in (("reality-test", 19483, "uuid"), ("hy2-test", 19484, "password")):
+    source = next(item for item in config["outbounds"] if item["tag"] == tag)
+    invalid_tag = tag + "-invalid"
+    config["outbounds"].append({**source, "tag": invalid_tag, field: str(uuid.uuid4())})
+    config["inbounds"].append({"type": "socks", "tag": invalid_tag, "listen": "127.0.0.1",
+                               "listen_port": port})
+    config["route"]["rules"].append({"inbound": [invalid_tag], "action": "route",
+                                    "outbound": invalid_tag})
 (tmp / "client.json").write_text(json.dumps(config))
 PY
 "$core" check -c "$tmp/client.json" >"$tmp/client-check" 2>&1
@@ -207,6 +218,11 @@ for client_port in 19481 19482; do
   done
   [[ "$result" == sing-box-loopback-ok ]]
   unset result
+done
+for client_port in 19483 19484; do
+  ss -H -ltn "sport = :$client_port" | grep -q "127.0.0.1:$client_port"
+  reject curl -fsS --noproxy '' --max-time 3 --socks5-hostname "127.0.0.1:$client_port" \
+    http://127.0.0.1:19444/ >"$tmp/rejected-client" 2>&1
 done
 python3 - <<'PY'
 import socket
@@ -270,6 +286,26 @@ if any(value in text for value in secrets) or "PRIVATE KEY-----" in text:
 PY
 pass
 
+step="successful force rotates both credentials and retains the private snapshot"
+node "${args[@]}" --force --listen ::1
+[[ "$(stat -c '%a' "$backups")" == 700 ]]
+python3 - "$note" "$backups" <<'PY'
+import json
+import pathlib
+import sys
+
+note, backups = map(pathlib.Path, sys.argv[1:])
+current = json.loads(note.read_text())
+previous_note, = backups.glob("revision.*/previous/_root_sing-box-node.txt")
+previous = json.loads(previous_note.read_text())
+assert previous_note.stat().st_mode & 0o777 == 0o600
+assert previous["vless_reality"]["uuid"] != current["vless_reality"]["uuid"]
+assert previous["vless_reality"]["public_key"] != current["vless_reality"]["public_key"]
+assert previous["hysteria2"]["password"] != current["hysteria2"]["password"]
+PY
+node --status
+pass
+
 step="uninstall refuses unowned unit and preserves neighbour files and account"
 printf 'fixture\n' > /opt/sing-box-node/foreign-file
 printf 'fixture\n' > "$base/foreign-file"
@@ -286,6 +322,7 @@ node --uninstall --purge --confirm
 [[ ! -e "$config" && ! -e "$note" && ! -e "$base/hy2.key" && -f "$base/.managed" ]]
 [[ -f /opt/sing-box-node/foreign-file && -f "$base/foreign-file" ]]
 getent passwd sing-box-node >/dev/null
+compgen -G "$backups/revision.*/previous/_root_sing-box-node.txt" >/dev/null
 pass
 
 printf 'Completed real systemd and loopback protocol tests.\n'
