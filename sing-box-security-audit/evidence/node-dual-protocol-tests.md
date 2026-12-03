@@ -115,3 +115,7 @@ sing-box v1.14.7，读取本机受保护的客户端配置，未输出凭据。
 | `github.com/go-jose/go-jose/v4` | `v4.1.3` | 4945 |
 
 应用配置与上游源码核查的范围见[复审报告](../docs/NODE_SCRIPT_REVIEW.md#版本与已知漏洞)。仍需确认间接调用路径及非 Go 附件的漏洞覆盖，复审状态不构成公网部署许可。
+
+## OpenClash 增量合并验收（2026-12-03）
+
+两节点已加入现有顶级机场配置；HBO 残留已移除。当前路由器核心预检、API 加载、各节点延迟及合并后 HTTPS 新加坡出口、Windows 经认证 SOCKS 的 UDP DNS 均通过。模拟旧配置重新生成后与现运行文件 SHA256 一致。真实订阅刷新、重启及 Claude/PVE 业务仍待验证。完整记录见 [node-openclash-merge-2026-12-03.json](node-openclash-merge-2026-12-03.json)。本次未更换 VPS 核心、凭据或现有路由器核心。

@@ -81,3 +81,15 @@ sudo ./sb-node.sh --show
 ```
 
 客户端使用节点公网地址。VLESS 客户端按受保护文件中的 SNI、UUID、flow、public key 和 short ID 配置 REALITY，使用支持 REALITY 的客户端 TLS 实现。HY2 客户端使用对应 SNI 和密码，并维持 TLS 验证。按最终监听设置分别审核 TCP 和 UDP 的云安全组与防火墙放行。
+
+## 2026-12-03 OpenClash 增量合并补充
+
+现有 192.168.1.3 的“顶级机场”源/运行 YAML 已加入 SG-VLESS、SG-SY2。关闭旧 codex_hbo 覆写模块，清除 HBO固定 组和 16 条规则；保留其他机场分流和旁路由前置设置。未改动 VPS 的 sing-box 可执行文件或凭据（部署来源仍为 ff48fc7b3c0b7a4df94813328de0b6c4b88957df）。
+
+路由器使用其原有 Mihomo Meta alpha-smart-gdaf3ad0，未安装或替换核心。候选配置预检、API 加载/节点读回、两节点分别延迟检查和经合并后 HTTP 代理访问 HTTPS 均通过，出口相同为 18.136.52.0 / SG。Windows 经路由器受认证 SOCKS 的 UDP DNS，两节点均核对事务号、成功响应和有效回答通过。新增 shell 片段通过 ShellCheck 0.11.0，Ruby 语法通过；原有钩子模板的 SC2034/SC2046 警告未作为本次新增问题处理。
+
+旧配置经现有生成钩子重新生成后，与当前合并文件 SHA256 完全相同并通过核心检查；真实订阅自动刷新和重启恢复仍待验证。完整 YAML 与二维码仅交付 NAS，GitHub 只保存脱敏证据和无凭据的小型合并脚本。
+
+当前 AI固定 仍为德国机场 fallback；本次并未迁移 Claude。checkCC 当前 Chrome 检测为 AE 出口，不能代表 SG/PVE。Cloudflare 已部署的 sublink-worker 静态复查发现 HY2 指纹未保留、insecure="0" 被错误转换、生成 Clash 时强制跳过证书验证，本次未使用该转换器。PVE 已有运行中的 Claude VM106，本次未安装或注册。
+
+详见 [本次合并测试证据](../evidence/node-openclash-merge-2026-12-03.json)、[合并脚本](../evidence/router-sg-node-merge.rb) 与 [钩子片段](../evidence/router-sg-node-hook.sh)。待验证项单独列于证据，不能将连通性通过解释成长期运行或 Claude 账号验收通过。

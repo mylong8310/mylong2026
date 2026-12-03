@@ -1,0 +1,167 @@
+{
+  "checked_at": "2026-12-03T09:05:33Z",
+  "scope": "Incremental OpenClash merge on existing 192.168.1.3; VPS executable/authentication unchanged",
+  "vps_executable_source_commit": "ff48fc7b3c0b7a4df94813328de0b6c4b88957df",
+  "node_names": [
+    "SG-VLESS",
+    "SG-SY2"
+  ],
+  "changes": {
+    "source_proxies_before": 35,
+    "source_proxies_after": 37,
+    "runtime_proxies_before": 32,
+    "runtime_proxies_after": 34,
+    "runtime_groups_before": 7,
+    "runtime_groups_after": 6,
+    "runtime_rules_before": 559,
+    "runtime_rules_after": 543,
+    "hbo_module_enabled": false,
+    "hbo_group_removed": true,
+    "hbo_rules_removed": 16,
+    "existing_ai_play_youtube_policies_preserved": true,
+    "new_nested_groups": false
+  },
+  "persistence": {
+    "node_file": "/etc/openclash/custom/sg-nodes.yaml",
+    "node_file_mode": "0600",
+    "merge_helper": "/etc/openclash/custom/sg-nodes-merge.rb",
+    "overwrite_hook": "/etc/openclash/custom/openclash_custom_overwrite.sh",
+    "backups": "/root/sg-node-merge-20261203/",
+    "candidate_atomic_replacement": true,
+    "old_runtime_regeneration_test": "passed",
+    "regenerated_file_equals_live_sha256": true,
+    "repeated_merge_idempotence": "passed",
+    "actual_subscription_refresh": "not_performed",
+    "service_or_router_restart": "not_performed"
+  },
+  "checks": {
+    "router_existing_core": "Mihomo Meta alpha-smart-gdaf3ad0 linux amd64 go1.26.9 (existing installation; not replaced)",
+    "native_config_check": "passed with same SAFE_PATHS as running service",
+    "live_api_reload": "passed",
+    "api_node_and_group_readback": "passed",
+    "ruby_syntax": "passed",
+    "hook_shell_syntax": "passed",
+    "new_hook_fragment_shellcheck": "0.11.0 passed",
+    "legacy_hook_shellcheck": "Existing template has SC2034 and SC2046 warnings; unchanged lines",
+    "individual_and_merged_https": [
+      {
+        "node": "SG-VLESS",
+        "individual_delay_ms": 125,
+        "merged_http_proxy": {
+          "ip": "18.136.52.0",
+          "country": "SG",
+          "https": "http/2"
+        }
+      },
+      {
+        "node": "SG-SY2",
+        "individual_delay_ms": 131,
+        "merged_http_proxy": {
+          "ip": "18.136.52.0",
+          "country": "SG",
+          "https": "http/2"
+        }
+      }
+    ],
+    "windows_to_router_authenticated_socks_udp": {
+      "SG-VLESS": "DNS transaction id, response flag, success code, and positive answer validated",
+      "SG-SY2": "DNS transaction id, response flag, success code, and positive answer validated"
+    }
+  },
+  "router_prerequisites": {
+    "real_ip_tcp_early_return_preserved": true,
+    "hy2_targeted_udp_8443_return_preserved": true,
+    "dns_fake_ip_and_hijack_preserved": true,
+    "tun_and_udp_443_policy_preserved": true,
+    "main_selection_after_last_readback": "英国伦敦2-1.8倍率 (airport node; no SG test selection remains)",
+    "ai_group_unchanged": {
+      "name": "AI固定",
+      "type": "fallback",
+      "proxies": [
+        "🇩🇪德国法兰克福2",
+        "🇩🇪德国"
+      ]
+    },
+    "claude_rules": [
+      {
+        "index": 17,
+        "rule": "DOMAIN-SUFFIX,claude.ai,AI固定"
+      },
+      {
+        "index": 18,
+        "rule": "DOMAIN-SUFFIX,anthropic.com,AI固定"
+      }
+    ]
+  },
+  "files": [
+    {
+      "path": "/etc/openclash/config/顶级机场.yaml",
+      "sha256": "44d744987fb045fb4e3a1744ff10c644c81d09c08060aa80c28f04977282f4d6",
+      "mode": "600"
+    },
+    {
+      "path": "/etc/openclash/顶级机场.yaml",
+      "sha256": "22998d5458b4ae069de5c0334c9f77896695f1416ec7a5d4fa59d4110021b880",
+      "mode": "600"
+    },
+    {
+      "path": "/etc/openclash/custom/openclash_custom_overwrite.sh",
+      "sha256": "64150e6a6c257cdac8188d2f6faaea170b4470c62db6a35952240fecd4c2141a",
+      "mode": "700"
+    },
+    {
+      "path": "/etc/openclash/custom/sg-nodes-merge.rb",
+      "sha256": "3e0b469cb27daf3774444fd25441cff1eaa97e22a12e78224161d1a7820bacf6",
+      "mode": "600"
+    }
+  ],
+  "cloudflare_review": {
+    "worker": "sublink-worker",
+    "modified_on": "2025-07-28T21:25:54.676078Z",
+    "source_project": "7Sageer/sublink-worker",
+    "deployed_code_bytes": 291381,
+    "kv_binding_name": "SUBLINK_KV",
+    "current_hy2_pinSHA256_parsing": false,
+    "insecure_zero_string_boolean_bug": true,
+    "hy2_clash_skip_cert_verify_always_true": true,
+    "recommendation": "Keep existing Worker; do not use this deployed converter for pinned self-signed HY2 until conversion and access controls are repaired",
+    "worker_or_kv_modified": false,
+    "real_credentials_sent": false,
+    "review_type": "deployed source static review; no live credential-bearing conversion test"
+  },
+  "checkcc": {
+    "source": "https://github.com/yacuo/check-cc",
+    "website": "https://checkcc.org/",
+    "current_browser_only": {
+      "observed_exit_ip": "193.123.70.98",
+      "observed_country": "AE",
+      "network_organization": "Oracle Corporation",
+      "reported_timezone": "Asia/Shanghai",
+      "site_heuristic_score": 66,
+      "claude_ai_fetch": "timeout_or_error"
+    },
+    "sg_browser_or_pve_environment_validated": false,
+    "score_is_anthropic_ban_probability": false,
+    "repair_script_executed": false
+  },
+  "pve": {
+    "existing_vm": 106,
+    "name": "Claude",
+    "status": "running",
+    "cores": 2,
+    "memory_mb": 2048,
+    "boot_disk_gb": 30,
+    "vm_or_claude_account_modified": false
+  },
+  "pending": [
+    "Phone JPEG preview and actual client import",
+    "Mobile source firewall allowance and HY2 fingerprint importer compatibility",
+    "Real subscription auto-refresh and restart recovery",
+    "Claude-specific egress choice and endpoint coverage",
+    "Claude actual account authentication and streaming requests",
+    "PVE VM software inventory, scoped HTTP proxy, DNS/IPv6/failure behavior",
+    "Long-term HY2 certificate and VPS startup/firewall persistence"
+  ],
+  "hy2_trial_certificate_expires_at": "2026-12-09T20:03:52Z",
+  "secrets_included": false
+}
