@@ -12,7 +12,9 @@ cfg['proxies'] = cfg.fetch('proxies').reject { |n| names.include?(n['name']) } +
 cfg['proxy-groups'] = cfg.fetch('proxy-groups').reject { |g| g['name'] == 'HBO固定' }
 main = cfg['proxy-groups'].find { |g| g['name'] == '顶级机场' }
 raise 'Airport selector missing' unless main && main['type'] == 'select'
-main['proxies'] = (main.fetch('proxies').reject { |n| n == 'HBO固定' } + names).uniq
+existing = main.fetch('proxies').reject { |n| n == 'HBO固定' || names.include?(n) }
+leading_groups = existing.select { |n| ['自动选择', '故障转移'].include?(n) }
+main['proxies'] = (leading_groups + names + (existing - leading_groups)).uniq
 cfg['rules'] = cfg.fetch('rules').reject { |r| r.split(',').include?('HBO固定') }
 cfg['proxy-groups'].each { |g| g['proxies'] = g['proxies'].reject { |p| p == 'HBO固定' } if g['proxies'] }
 tmp = path + '.sg-merge.tmp'

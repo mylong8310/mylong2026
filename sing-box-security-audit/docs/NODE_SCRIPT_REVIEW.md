@@ -93,3 +93,7 @@ sudo ./sb-node.sh --show
 当前 AI固定 仍为德国机场 fallback；本次并未迁移 Claude。checkCC 当前 Chrome 检测为 AE 出口，不能代表 SG/PVE。Cloudflare 已部署的 sublink-worker 静态复查发现 HY2 指纹未保留、insecure="0" 被错误转换、生成 Clash 时强制跳过证书验证，本次未使用该转换器。PVE 已有运行中的 Claude VM106，本次未安装或注册。
 
 详见 [本次合并测试证据](../evidence/node-openclash-merge-2026-12-03.json)、[合并脚本](../evidence/router-sg-node-merge.rb) 与 [钩子片段](../evidence/router-sg-node-hook.sh)。待验证项单独列于证据，不能将连通性通过解释成长期运行或 Claude 账号验收通过。
+
+### 面板可见性与当前连接复核
+
+SG 节点原在顶级机场第 35/36 项，已提至自动选择、故障转移后的第 3/4 项。仅改变该组显示顺序，保留原选中项；核心预检、API 顺序读回及重新生成/幂等检查通过。当前两节点的电脑真实 HTTPS 和路由器指定出站 HTTPS GET 通过；另在 SG-VLESS 实际观察到 23 条有下载流量的连接和 SG 出口。用户反馈的失败尚未复现，手机/具体业务仍待补充验证；AI固定 仍走德国机场。详见同份 JSON 的 visibility_adjustment 与 current_connectivity_followup，不将缓存 alive 状态当作用户验收。

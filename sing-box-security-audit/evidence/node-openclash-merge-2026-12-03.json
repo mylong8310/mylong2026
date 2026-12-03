@@ -73,7 +73,7 @@
     "hy2_targeted_udp_8443_return_preserved": true,
     "dns_fake_ip_and_hijack_preserved": true,
     "tun_and_udp_443_policy_preserved": true,
-    "main_selection_after_last_readback": "英国伦敦2-1.8倍率 (airport node; no SG test selection remains)",
+    "main_selection_after_last_readback": "🇦🇪迪拜-1.2倍率",
     "ai_group_unchanged": {
       "name": "AI固定",
       "type": "fallback",
@@ -91,17 +91,18 @@
         "index": 18,
         "rule": "DOMAIN-SUFFIX,anthropic.com,AI固定"
       }
-    ]
+    ],
+    "main_selection_checked_at": "2026-12-03T12:58:49Z"
   },
   "files": [
     {
       "path": "/etc/openclash/config/顶级机场.yaml",
-      "sha256": "44d744987fb045fb4e3a1744ff10c644c81d09c08060aa80c28f04977282f4d6",
+      "sha256": "f4e3889d813016ff22f228a0816e358d3d099d82c0f0ca1bdc24f31226b6a29d",
       "mode": "600"
     },
     {
       "path": "/etc/openclash/顶级机场.yaml",
-      "sha256": "22998d5458b4ae069de5c0334c9f77896695f1416ec7a5d4fa59d4110021b880",
+      "sha256": "b53f0fac1203711e911553dd3788badd4c08373f7287358a751476332fe1234d",
       "mode": "600"
     },
     {
@@ -111,7 +112,7 @@
     },
     {
       "path": "/etc/openclash/custom/sg-nodes-merge.rb",
-      "sha256": "3e0b469cb27daf3774444fd25441cff1eaa97e22a12e78224161d1a7820bacf6",
+      "sha256": "bd7c7d7d4b629918119379159f26674779b1104b641752eb54c8ce41ee694f3f",
       "mode": "600"
     }
   ],
@@ -163,5 +164,107 @@
     "Long-term HY2 certificate and VPS startup/firewall persistence"
   ],
   "hy2_trial_certificate_expires_at": "2026-12-09T20:03:52Z",
-  "secrets_included": false
+  "secrets_included": false,
+  "latest_checked_at": "2026-12-03T12:58:49Z",
+  "visibility_adjustment": {
+    "checked_at": "2026-12-03T12:51:14Z",
+    "reason": "SG nodes existed at positions 35 and 36 below visible screenshot",
+    "main_group_first_four": [
+      "自动选择",
+      "故障转移",
+      "SG-VLESS",
+      "SG-SY2"
+    ],
+    "selection_before": "自动选择",
+    "selection_after": "自动选择",
+    "node_state": [
+      {
+        "name": "SG-VLESS",
+        "present": true,
+        "position": 3,
+        "alive": true
+      },
+      {
+        "name": "SG-SY2",
+        "present": true,
+        "position": 4,
+        "alive": true
+      }
+    ],
+    "only_main_group_order_changed": true,
+    "native_core_check": "passed",
+    "files": [
+      {
+        "path": "/etc/openclash/config/顶级机场.yaml",
+        "sha256": "f4e3889d813016ff22f228a0816e358d3d099d82c0f0ca1bdc24f31226b6a29d"
+      },
+      {
+        "path": "/etc/openclash/顶级机场.yaml",
+        "sha256": "b53f0fac1203711e911553dd3788badd4c08373f7287358a751476332fe1234d"
+      },
+      {
+        "path": "/etc/openclash/custom/sg-nodes-merge.rb",
+        "sha256": "bd7c7d7d4b629918119379159f26674779b1104b641752eb54c8ce41ee694f3f"
+      }
+    ],
+    "fresh_delay_checks": [
+      {
+        "name": "SG-VLESS",
+        "delay_ms": 133
+      },
+      {
+        "name": "SG-SY2",
+        "delay_ms": 119
+      }
+    ],
+    "regeneration_and_idempotence": "passed",
+    "final_selection": "🇩🇪德国法兰克福2"
+  },
+  "current_connectivity_followup": {
+    "checked_at": "2026-12-03T12:58:49Z",
+    "https_get_tests": [
+      {
+        "name": "SG-VLESS",
+        "actual_https_get_delay_ms": 128,
+        "tested_by": "Mihomo named outbound HTTPS GET; no selector change"
+      },
+      {
+        "name": "SG-SY2",
+        "actual_https_get_delay_ms": 134,
+        "tested_by": "Mihomo named outbound HTTPS GET; no selector change"
+      }
+    ],
+    "current_main_selection": "🇦🇪迪拜-1.2倍率",
+    "current_ai_selection": "🇩🇪德国法兰克福2",
+    "active_sg_connections": 0,
+    "sg_connections_with_download": 0,
+    "sg_download_bytes": 0,
+    "user_reported_failure_reproduced": false,
+    "phone_client_validation": "pending device/client context",
+    "windows_actual_https_requests": [
+      {
+        "node": "SG-VLESS",
+        "status": "passed",
+        "exit_ip": "18.136.52.0",
+        "country": "SG"
+      },
+      {
+        "node": "SG-SY2",
+        "status": "passed",
+        "exit_ip": "18.136.52.0",
+        "country": "SG"
+      }
+    ],
+    "observed_merged_vless_request": {
+      "exit_ip": "18.136.52.0",
+      "country": "SG",
+      "http": "http/2",
+      "active_connections": 23,
+      "connections_with_download": 23,
+      "download_bytes": 1135462,
+      "selection_unchanged_during_request": "SG-VLESS",
+      "note": "Observed earlier in this follow-up; user subsequently selected an airport node"
+    },
+    "conclusion": "Windows real HTTPS and Mihomo named outbound HTTPS GET passed for both nodes; merged VLESS actual data and exit verified. User-specific failure context and phone validation remain pending."
+  }
 }
